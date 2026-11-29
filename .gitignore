@@ -1,3 +1,4 @@
+# Mobile (Expo)
 node_modules/
 .expo/
 dist/
@@ -5,8 +6,15 @@ web-build/
 expo-env.d.ts
 
 # Native builds
-ios/
-android/
+mobile/ios/
+mobile/android/
+
+# Backend (Django)
+__pycache__/
+*.py[cod]
+.venv/
+db.sqlite3
+.env
 
 # Debug and local files
 npm-debug.*
