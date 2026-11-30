@@ -21,7 +21,7 @@ Emails (verification and claim codes) are printed in the runserver terminal whil
 - `RESEND_API_KEY`: your Resend API key. Without it, emails are only printed to the server log.
 - `EMAIL_FROM`: a sender on a domain you verified in Resend, e.g. `Shot Tracker <no-reply@yourdomain.com>`.
 
-Render generates `DJANGO_SECRET_KEY` and connects `DATABASE_URL`. Migrations run each time the server starts. To make an admin account, open the service's Shell tab and run `uv run manage.py createsuperuser`.
+Render generates `DJANGO_SECRET_KEY` and connects `DATABASE_URL`. Migrations run each time the server starts. To make an admin account, set `DJANGO_SUPERUSER_EMAIL` and `DJANGO_SUPERUSER_PASSWORD` in the service's Environment tab. Each start creates that account as a superuser if it doesn't exist (or promotes it if it does), and never changes an existing password.
 
 Locally nothing changes: with no `DATABASE_URL` it uses SQLite, and with no `RESEND_API_KEY` emails print in the terminal.
 

@@ -9,7 +9,7 @@ services:
     plan: free
     buildCommand: pip install uv && uv sync --frozen && uv run manage.py collectstatic --noinput
     # Migrations run on every start, since pre-deploy commands need a paid plan.
-    startCommand: uv run manage.py migrate --noinput && uv run gunicorn config.wsgi --bind 0.0.0.0:$PORT
+    startCommand: uv run manage.py migrate --noinput && uv run manage.py ensure_superuser && uv run gunicorn config.wsgi --bind 0.0.0.0:$PORT
     healthCheckPath: /admin/login/
     envVars:
       - key: DJANGO_SECRET_KEY
@@ -25,6 +25,12 @@ services:
       - key: EMAIL_FROM
         sync: false
       # Where login link pages send the child: the app's scheme in a real build.
+      # The admin account, created on start if it doesn't exist (there's no shell on the free plan).
+      # Its password is only used to create it; change it later in the admin and it stays changed.
+      - key: DJANGO_SUPERUSER_EMAIL
+        sync: false
+      - key: DJANGO_SUPERUSER_PASSWORD
+        sync: false
       - key: APP_LOGIN_URL
         value: shottracker://login
 
