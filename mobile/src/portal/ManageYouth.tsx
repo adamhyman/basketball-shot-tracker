@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Linking, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
-import { api, ApiError, fullName, type ApiLink, type ApiUser, type SyncData } from './api';
+import { ageOn, api, ApiError, fullName, showDate, toIsoDate, type ApiLink, type ApiUser, type SyncData } from './api';
 import { Button, Card, copy, Field, Message } from './ui';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
@@ -20,6 +20,7 @@ export function YouthForm({
 }) {
   const [firstName, setFirstName] = useState(youth?.firstName ?? '');
   const [lastName, setLastName] = useState(youth?.lastName ?? '');
+  const [birthDate, setBirthDate] = useState(youth?.birthDate ? showDate(youth.birthDate) : '');
   const [email, setEmail] = useState(youth?.email ?? '');
   const [phone, setPhone] = useState(youth?.phone ?? '');
   const [parentEmail, setParentEmail] = useState(youth?.parentEmail ?? '');
@@ -34,7 +35,12 @@ export function YouthForm({
     }
     setError(null);
     setBusy(true);
-    const fields = { firstName, lastName, email, phone, parentEmail, parentPhone };
+    const isoBirthDate = toIsoDate(birthDate);
+    if (!isoBirthDate) {
+      setError('Enter the date of birth as MM/DD/YYYY.');
+      return;
+    }
+    const fields = { firstName, lastName, birthDate: isoBirthDate, email, phone, parentEmail, parentPhone };
     try {
       let id: number;
       let res;
@@ -66,6 +72,14 @@ export function YouthForm({
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
         <Field label="First name" value={firstName} onChangeText={setFirstName} />
         <Field label="Last name" value={lastName} onChangeText={setLastName} />
+        <Field
+          label="Date of birth"
+          value={birthDate}
+          onChangeText={setBirthDate}
+          placeholder="MM/DD/YYYY"
+          inputMode="numeric"
+          hint="At 14 they can switch to their own adult account."
+        />
       </View>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
         <Field label="Player's email (optional)" value={email} onChangeText={setEmail} autoCapitalize="none" inputMode="email" />
@@ -174,6 +188,7 @@ export function ManageYouth({
         <>
           <Text style={body}>
             {[youth.email, youth.phone].filter(Boolean).join(' · ') || 'No email or phone.'}
+            {youth.birthDate && `\nBorn ${showDate(youth.birthDate)} (age ${ageOn(youth.birthDate)})`}
             {'\n'}Parent: {[youth.parentEmail, youth.parentPhone].filter(Boolean).join(' · ') || 'none added'}
           </Text>
           {youth.claimed ? (

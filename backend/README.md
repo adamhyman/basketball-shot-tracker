@@ -42,12 +42,14 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/register/` | `firstName, lastName, type, email and/or phone, password` | Returns `{token, user}` and emails a verification code |
 | `POST /api/auth/login/` | `identifier` (email or phone), `password` | Returns `{token, user}` |
 | `POST /api/auth/logout/` | | Logs out all devices |
-| `GET /api/auth/me/` | | The logged-in user |
+| `GET /api/auth/me/` | | The logged-in user. Edit your own profile by syncing your `users` record |
+| `POST /api/auth/password/` | `currentPassword, newPassword` | Changes your password |
+| `POST /api/auth/account-type/` | `type`, and `password` for a youth with none | Switches between Player, Coach, and Parent. A Youth can switch at 14 once their email or phone is verified. Syncing can't change account types |
 | `POST /api/auth/verify-email/start/` | | Emails a new code |
 | `POST /api/auth/verify-email/confirm/` | `code` | |
 | `POST /api/auth/claim/start/` | `email` | Emails a code to a user a coach or parent added |
 | `POST /api/auth/claim/finish/` | `email, code, password` | Sets the password, returns `{token, user}` |
-| `POST /api/auth/youth/` | `firstName, lastName, email, phone, parentEmail, parentPhone` | A coach or parent adds a Youth, linked to them. Returns `{user, link}` |
+| `POST /api/auth/youth/` | `firstName, lastName, birthDate (YYYY-MM-DD), email, phone, parentEmail, parentPhone` | A coach or parent adds a Youth, linked to them. Returns `{user, link}` |
 | `POST /api/auth/login-links/` | `userId` | A parent makes a one-time login link for their Youth. Returns `{url, expiresAt}` |
 | `POST /api/auth/login-links/use/` | `token` | Logs in with a login link's token. Returns `{token, user}` |
 | `POST /api/auth/parent-invites/` | `youthId, via` (`email` or `phone`) | A youth's coach or parent invites the youth's parent. Email is sent by the server; phone returns `{phone, message, url, expiresAt}` for the app to text |
@@ -57,7 +59,7 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 
 ## Youth accounts and login links
 
-Only a coach or parent can add a Youth; nobody can register as one. A coach or parent adds a Youth (first and last name, email, phone, and optionally `parentEmail` and `parentPhone`) with `POST /api/auth/youth/`, which needs a connection. The server links the Youth to whoever added them, with the role matching their account type (coach or parent). Later edits to the Youth can be made by syncing, including offline.
+Only a coach or parent can add a Youth; nobody can register as one. A coach or parent adds a Youth (first and last name, email, phone, and optionally `parentEmail` and `parentPhone`) with `POST /api/auth/youth/`, which needs a connection. The server links the Youth to whoever added them, with the role matching their account type (coach or parent). A Youth's date of birth is required, and only their coaches and parents can change it. Later edits to the Youth can be made by syncing, including offline.
 
 To get the child onto their own device, the parent makes a login link and shares it by email or iMessage.
 

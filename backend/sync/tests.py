@@ -36,7 +36,7 @@ class SyncTests(TestCase):
 
     def add_player(self, user):
         """Adds a youth the way the app does, online. Returns their id."""
-        res = self.client_for(user).post('/api/auth/youth/', {'firstName': 'Kid', 'lastName': 'One'}, format='json')
+        res = self.client_for(user).post('/api/auth/youth/', {'firstName': 'Kid', 'lastName': 'One', 'birthDate': '2015-04-01'}, format='json')
         self.assertEqual(res.status_code, 201, res.data)
         return res.data['user']['id']
 

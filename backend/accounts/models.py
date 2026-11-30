@@ -71,6 +71,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     # Setting either one invites that parent to link their own account to the youth.
     parent_email = models.EmailField(null=True, blank=True)
     parent_phone = models.CharField(max_length=16, null=True, blank=True)
+    # Required for youth, and set by their coach or parent. At 14 a youth may switch to an adult account.
+    birth_date = models.DateField(null=True, blank=True)
     created_by = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
@@ -90,6 +92,15 @@ class User(AbstractBaseUser, PermissionsMixin):
     @property
     def full_name(self):
         return f'{self.first_name} {self.last_name}'.strip()
+
+    @property
+    def age(self):
+        """Whole years old today, or None without a date of birth."""
+        if self.birth_date is None:
+            return None
+        today = timezone.localdate()
+        had_birthday = (today.month, today.day) >= (self.birth_date.month, self.birth_date.day)
+        return today.year - self.birth_date.year - (0 if had_birthday else 1)
 
     @property
     def claimed(self):
@@ -120,7 +131,11 @@ class User(AbstractBaseUser, PermissionsMixin):
                 'claimed': self.claimed,
             }
             if self.type == User.Type.YOUTH:
-                data |= {'parentEmail': self.parent_email, 'parentPhone': self.parent_phone}
+                data |= {
+                    'parentEmail': self.parent_email,
+                    'parentPhone': self.parent_phone,
+                    'birthDate': self.birth_date.isoformat() if self.birth_date else None,
+                }
             data |= {
                 'updatedAt': round(self.updated_at.timestamp() * 1000),
             }

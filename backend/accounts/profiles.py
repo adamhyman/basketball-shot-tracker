@@ -1,6 +1,9 @@
 """Profile fields that people set on themselves, or on the youth they manage."""
 
+from datetime import date
+
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 
 from .models import User, normalize_email, normalize_phone
 
@@ -21,9 +24,30 @@ def _text(data, field, max_length=150):
     return value.strip()[:max_length]
 
 
+# A youth this old may switch to a Player, Coach, or Parent account.
+ADULT_ACCOUNT_AGE = 14
+
+
+def parse_birth_date(value):
+    """A date of birth from 'YYYY-MM-DD'. Raises ValidationError."""
+    if not value:
+        raise ValidationError('Enter a date of birth.')
+    try:
+        born = date.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        born = None
+    if born is None:
+        raise ValidationError('Enter the date of birth as YYYY-MM-DD.')
+    today = timezone.localdate()
+    if born > today or born.year < today.year - 100:
+        raise ValidationError('Enter a real date of birth.')
+    return born
+
+
 def apply_profile(user, data, editor):
     """Sets the user's name, email, phone and, for a youth edited by their coach or parent, their parent's
     email and phone, from data in the API's field names. Doesn't save. Raises ValidationError.
+    A youth's date of birth is also set this way (birthDate), and is required for a new youth.
     Returns True when the parent email is set to a new address, so the parent should get an invite."""
     user.first_name = _text(data, 'firstName')
     user.last_name = _text(data, 'lastName')
@@ -40,6 +64,8 @@ def apply_profile(user, data, editor):
     if user.pk is not None and editor.pk == user.pk:
         # Only the youth's coach or parent sets these; a youth's own edits leave them alone.
         return False
+    if user.pk is None or 'birthDate' in data:
+        user.birth_date = parse_birth_date(data.get('birthDate'))
     try:
         parent_email = normalize_email(_text(data, 'parentEmail', 254))
         parent_phone = normalize_phone(_text(data, 'parentPhone', 30))

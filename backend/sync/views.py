@@ -202,14 +202,8 @@ class Users(Entity):
             raise Reject('Not allowed.')
         if obj.updated_at >= updated_at:
             return obj.pk
-        user_type = choice(rec, 'type', User.Type.values)
-        if (
-            user_type == User.Type.YOUTH
-            and obj.type != User.Type.YOUTH
-            and ctx.user.type not in (User.Type.COACH, User.Type.PARENT)
-        ):
-            raise Reject('Only coaches and parents can add youth players.')
-        obj.type = user_type
+        if rec.get('type', obj.type) != obj.type:
+            raise Reject('Change account types with POST /api/auth/account-type/, not by syncing.')
         try:
             invite_parent = apply_profile(obj, rec, ctx.user)
         except ValidationError as e:

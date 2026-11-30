@@ -3,6 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
 import { api, ApiError, saveToken, type ApiUser, type UserType } from './api';
+import { BRAND_NAME, LEGAL_PATHS } from './LegalScreen';
 import { Button, Card, Choice, Field, Message } from './ui';
 
 const ACCOUNT_TYPES: { key: UserType; label: string }[] = [
@@ -89,7 +90,7 @@ export function AuthScreen({
               onChangeText={setPhone}
               autoComplete="tel"
               inputMode="tel"
-              hint="Either one can be used to log in."
+              hint={`Either one can be used to log in. By adding a phone number, you agree to receive account texts (codes and notices) from ${BRAND_NAME}. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, HELP for help.`}
             />
           </>
         )}
@@ -101,6 +102,19 @@ export function AuthScreen({
           autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
           onSubmitEditing={submit}
         />
+        {mode === 'register' && (
+          <Text style={{ color: t.muted, fontSize: 13, lineHeight: 19, marginBottom: 12 }}>
+            By creating an account, you agree to the{' '}
+            <Text style={{ color: t.accent }} onPress={() => window.location.assign(LEGAL_PATHS.terms)}>
+              Terms of Service
+            </Text>{' '}
+            and{' '}
+            <Text style={{ color: t.accent }} onPress={() => window.location.assign(LEGAL_PATHS.privacy)}>
+              Privacy Policy
+            </Text>
+            .
+          </Text>
+        )}
         <Button label={mode === 'login' ? 'Log in' : 'Create account'} onPress={submit} busy={busy} />
         <Pressable onPress={() => switchTo(mode === 'login' ? 'register' : 'login')} style={{ marginTop: 16 }}>
           <Text style={{ color: t.accent }}>

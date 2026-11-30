@@ -21,7 +21,7 @@ from sync.models import next_version
 
 from .login_links import create_link, use_link
 from .models import Link, User, VerificationCode, normalize_email, normalize_phone
-from .profiles import apply_profile, parse_id
+from .profiles import ADULT_ACCOUNT_AGE, apply_profile, parse_id
 
 
 def error(message, code=status.HTTP_400_BAD_REQUEST):
@@ -97,6 +97,57 @@ def logout(request):
 @api_view(['GET'])
 def me(request):
     return Response(request.user.to_json())
+
+
+ADULT_TYPES = (User.Type.PLAYER, User.Type.COACH, User.Type.PARENT)
+
+
+@api_view(['POST'])
+def change_account_type(request):
+    """Switches between Player, Coach, and Parent. A youth may switch to one of those at 14, once their
+    email or phone is verified; one with no password yet (logged in by a login link) sets one here."""
+    user = request.user
+    new_type = request.data.get('type')
+    if new_type not in ADULT_TYPES:
+        return error('Choose Player, Coach, or Parent.')
+    if user.type == User.Type.YOUTH:
+        if user.age is None:
+            return error('Ask your parent or coach to add your date of birth first.', status.HTTP_403_FORBIDDEN)
+        if user.age < ADULT_ACCOUNT_AGE:
+            return error(f'You can switch accounts once you are {ADULT_ACCOUNT_AGE}.', status.HTTP_403_FORBIDDEN)
+        if not ((user.email and user.email_verified) or (user.phone and user.phone_verified)):
+            return error('Verify your email or phone number first.', status.HTTP_403_FORBIDDEN)
+        if not user.claimed:
+            password = request.data.get('password') or ''
+            try:
+                validate_password(password, user)
+            except ValidationError as e:
+                return error(' '.join(e.messages))
+            user.set_password(password)
+        # Their coaches and parents stay linked, but no longer set these.
+        user.parent_email = user.parent_phone = None
+    user.type = new_type
+    user.updated_at = timezone.now()
+    user.save()
+    return Response(user.to_json())
+
+
+@api_view(['POST'])
+def change_password(request):
+    """Takes currentPassword and newPassword. Other devices stay logged in, since they share the token."""
+    user = request.user
+    if not user.claimed:
+        return error("Your account doesn't have a password yet.")
+    if not user.check_password(request.data.get('currentPassword') or ''):
+        return error('Your current password is wrong.')
+    password = request.data.get('newPassword') or ''
+    try:
+        validate_password(password, user)
+    except ValidationError as e:
+        return error(' '.join(e.messages))
+    user.set_password(password)
+    user.save(update_fields=['password'])
+    return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @api_view(['POST'])
@@ -201,8 +252,8 @@ def managed_youth(user, youth_id):
 
 @api_view(['POST'])
 def youth_create(request):
-    """A coach or parent adds a youth player, who is linked to them. Takes firstName, lastName, email,
-    phone, parentEmail and parentPhone. A parent email gets an invite to follow the youth."""
+    """A coach or parent adds a youth player, who is linked to them. Takes firstName, lastName,
+    birthDate (YYYY-MM-DD), email, phone, parentEmail and parentPhone. A parent email gets an invite to follow the youth."""
     user = request.user
     if user.type not in (User.Type.COACH, User.Type.PARENT):
         return error('Only coaches and parents can add youth players.', status.HTTP_403_FORBIDDEN)

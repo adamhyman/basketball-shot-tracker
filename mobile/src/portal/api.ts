@@ -19,9 +19,12 @@ export type ApiUser = {
   email?: string | null;
   phone?: string | null;
   emailVerified?: boolean;
+  phoneVerified?: boolean;
   claimed?: boolean;
   parentEmail?: string | null;
   parentPhone?: string | null;
+  // Youth only, as YYYY-MM-DD.
+  birthDate?: string | null;
   updatedAt?: number;
 };
 
@@ -50,6 +53,7 @@ export type Rejected = { type: string; id: number | null; clientId: string | nul
 export type YouthFields = {
   firstName: string;
   lastName: string;
+  birthDate: string;
   email: string;
   phone: string;
   parentEmail: string;
@@ -137,6 +141,11 @@ export const api = {
   login: (identifier: string, password: string) => call<Session>('/api/auth/login/', { identifier, password }),
   register: (account: NewAccount) => call<Session>('/api/auth/register/', account),
   me: () => call<ApiUser>('/api/auth/me/'),
+  changeAccountType: (type: UserType, password?: string) => call<ApiUser>('/api/auth/account-type/', { type, password }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    call<void>('/api/auth/password/', { currentPassword, newPassword }),
+  verifyEmailStart: () => call<{ detail: string }>('/api/auth/verify-email/start/', {}),
+  verifyEmailConfirm: (code: string) => call<ApiUser>('/api/auth/verify-email/confirm/', { code }),
   logout: () => call<void>('/api/auth/logout/', {}),
   // Everything this user can see. The website keeps nothing between visits, so it always asks from the start.
   load: () => call<SyncResponse>('/api/sync/', { cursor: 0, changes: {} }),
@@ -150,5 +159,26 @@ export const api = {
   acceptInvite: (inviteToken: string) => call<{ youth: ApiUser }>('/api/auth/parent-invites/accept/', { token: inviteToken }),
   loginLink: (userId: number) => call<{ url: string; expiresAt: number }>('/api/auth/login-links/', { userId }),
 };
+
+// Dates of birth are typed as MM/DD/YYYY and sent as YYYY-MM-DD. Returns null if it isn't a date.
+export function toIsoDate(text: string) {
+  const m = text.trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/) ?? text.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const [year, month, day] = m[3]?.length === 4 ? [m[3], m[1], m[2]] : [m[1], m[2], m[3]];
+  const iso = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+  const d = new Date(`${iso}T00:00:00Z`);
+  return isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== iso ? null : iso;
+}
+
+export function showDate(iso: string) {
+  const [year, month, day] = iso.split('-');
+  return `${month}/${day}/${year}`;
+}
+
+export function ageOn(iso: string, today = new Date()) {
+  const [year, month, day] = iso.split('-').map(Number);
+  const hadBirthday = today.getMonth() + 1 > month || (today.getMonth() + 1 === month && today.getDate() >= day);
+  return today.getFullYear() - year - (hadBirthday ? 0 : 1);
+}
 
 export const fullName = (u: Pick<ApiUser, 'firstName' | 'lastName'>) => `${u.firstName} ${u.lastName}`.trim() || 'No name';

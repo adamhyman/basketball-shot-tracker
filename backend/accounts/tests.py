@@ -55,6 +55,32 @@ class RegisterAndLoginTests(TestCase):
         self.register(email='sam@example.com')
         self.assertEqual(self.register(email='sam@example.com').status_code, 409)
 
+    def test_change_password(self):
+        token = self.register(email='sam@example.com').data['token']
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {token}')
+        new = 'corner-three-22'
+        res = self.client.post('/api/auth/password/', {'currentPassword': 'nope', 'newPassword': new}, format='json')
+        self.assertEqual(res.status_code, 400)
+        res = self.client.post('/api/auth/password/', {'currentPassword': PASSWORD, 'newPassword': '123'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        res = self.client.post('/api/auth/password/', {'currentPassword': PASSWORD, 'newPassword': new}, format='json')
+        self.assertEqual(res.status_code, 204)
+        self.assertEqual(self.client.get('/api/auth/me/').status_code, 200)
+        login = APIClient().post('/api/auth/login/', {'identifier': 'sam@example.com', 'password': new}, format='json')
+        self.assertEqual(login.status_code, 200)
+
+    def test_edit_own_profile_by_syncing(self):
+        res = self.register(email='sam@example.com')
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {res.data["token"]}')
+        me = res.data['user']
+        record = {'id': me['id'], 'type': 'player', 'firstName': 'Samuel', 'lastName': 'Lee',
+                  'email': 'new@example.com', 'phone': '555-765-4321', 'updatedAt': T}
+        res = self.client.post('/api/sync/', {'cursor': 0, 'changes': {'users': [record]}}, format='json')
+        self.assertEqual(res.data['rejected'], [])
+        me = self.client.get('/api/auth/me/').data
+        self.assertEqual((me['firstName'], me['email'], me['phone']), ('Samuel', 'new@example.com', '+15557654321'))
+        self.assertFalse(me['emailVerified'])
+
     def test_me_and_logout(self):
         token = self.register(email='sam@example.com').data['token']
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {token}')
@@ -157,7 +183,8 @@ class LoginLinkTests(TestCase):
         self.parent = User.objects.create_user('parent@example.com', PASSWORD, type='parent')
         self.parent_client = client_for(self.parent)
         res = self.parent_client.post('/api/auth/youth/', {
-            'firstName': 'Kid', 'lastName': 'Lee', 'email': 'kid@example.com', 'phone': '555-123-4567',
+            'firstName': 'Kid', 'lastName': 'Lee', 'birthDate': '2015-04-01', 'email': 'kid@example.com',
+            'phone': '555-123-4567',
         }, format='json')
         self.assertEqual(res.status_code, 201, res.data)
         self.kid = User.objects.get(pk=res.data['user']['id'])
@@ -243,7 +270,7 @@ class YouthAndParentInviteTests(TestCase):
         """Adds a youth as the app does. Returns the youth's id, or the response if it isn't a 201."""
         with self.captureOnCommitCallbacks(execute=True):
             res = client_for(user or self.coach).post(
-                '/api/auth/youth/', {'firstName': 'Kid', 'lastName': 'Lee'} | fields, format='json'
+                '/api/auth/youth/', {'firstName': 'Kid', 'lastName': 'Lee', 'birthDate': '2015-04-01'} | fields, format='json'
             )
         self.assertEqual(res.status_code, expect, res.data)
         return res.data['user']['id'] if expect == 201 else res
@@ -285,10 +312,11 @@ class YouthAndParentInviteTests(TestCase):
 
     def test_adding_a_youth_returns_them_and_their_link(self):
         with self.captureOnCommitCallbacks(execute=True):
-            res = client_for(self.coach).post('/api/auth/youth/', {'firstName': 'Kid'}, format='json')
+            res = client_for(self.coach).post('/api/auth/youth/', {'firstName': 'Kid', 'birthDate': '2015-04-01'}, format='json')
         self.assertIsInstance(res.data['user']['id'], int)
         self.assertEqual(res.data['link']['memberId'], res.data['user']['id'])
         self.assertEqual(res.data['link']['managerId'], self.coach.pk)
+        self.assertEqual(res.data['user']['birthDate'], '2015-04-01')
 
     def test_youth_needs_a_name_and_valid_contacts(self):
         self.add_youth(firstName='', expect=400)
@@ -374,13 +402,26 @@ class YouthAndParentInviteTests(TestCase):
         res = self.edit(self.coach, kid, parentPhone='12')
         self.assertTrue(res['rejected'][0]['reason'].startswith('Parent: '))
 
-    def test_only_coaches_and_parents_can_make_someone_a_youth(self):
-        player = User.objects.create_user('player@example.com', PASSWORD, type='player')
-        added = User.objects.create_user(None, None, type='player', first_name='Kid', created_by=player)
-        res = self.edit(player, added.pk)
-        self.assertEqual(res['rejected'][0]['reason'], 'Only coaches and parents can add youth players.')
-        added.refresh_from_db()
-        self.assertEqual(added.type, 'player')
+    def test_date_of_birth_is_required_and_checked(self):
+        for bad in [None, '', 'yesterday', '04/01/2015', '2999-01-01', '1800-01-01', 20150401]:
+            self.add_youth(birthDate=bad, expect=400)
+        self.assertEqual(User.objects.filter(type='youth').count(), 0)
+
+    def test_coach_changes_date_of_birth_but_youth_cant(self):
+        kid = self.add_youth()
+        self.assertEqual(self.edit(self.coach, kid, birthDate='2014-02-03')['rejected'], [])
+        self.assertEqual(str(User.objects.get(pk=kid).birth_date), '2014-02-03')
+        res = self.edit(self.coach, kid, birthDate='', updated_at=T + 1)
+        self.assertEqual(res['rejected'][0]['reason'], 'Enter a date of birth.')
+        youth = User.objects.get(pk=kid)
+        self.edit(youth, kid, birthDate='2000-01-01', updated_at=T + 2)
+        self.assertEqual(str(User.objects.get(pk=kid).birth_date), '2014-02-03')
+
+    def test_account_type_cant_change_by_syncing(self):
+        kid = self.add_youth()
+        res = self.edit(self.coach, kid, type='player')
+        self.assertIn('account-type', res['rejected'][0]['reason'])
+        self.assertEqual(User.objects.get(pk=kid).type, 'youth')
 
     def test_youth_cant_change_their_parent_contact(self):
         kid_id = self.add_youth(parentEmail='mom@example.com')
@@ -432,6 +473,70 @@ class YouthAndParentInviteTests(TestCase):
             self.assertEqual(self.accept(parent, bad).status_code, 400, bad)
         ParentInvite.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
         self.assertEqual(self.accept(parent, token).status_code, 400)
+
+
+def years_ago(years, days=0):
+    today = timezone.localdate()
+    return (today.replace(year=today.year - years) - timedelta(days=days)).isoformat()
+
+
+class AccountTypeTests(TestCase):
+    def setUp(self):
+        self.parent = User.objects.create_user('parent@example.com', PASSWORD, type='parent')
+        res = client_for(self.parent).post('/api/auth/youth/', {
+            'firstName': 'Kid', 'birthDate': years_ago(14), 'email': 'kid@example.com', 'parentEmail': 'p@example.com',
+        }, format='json')
+        self.kid = User.objects.get(pk=res.data['user']['id'])
+
+    def switch(self, user, **body):
+        return client_for(user).post('/api/auth/account-type/', body, format='json')
+
+    def test_adults_switch_between_player_coach_and_parent(self):
+        for new_type in ['coach', 'player', 'parent']:
+            res = self.switch(self.parent, type=new_type)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.data['type'], new_type)
+        self.assertEqual(self.switch(self.parent, type='youth').status_code, 400)
+        self.assertEqual(self.switch(self.parent, type='referee').status_code, 400)
+
+    def test_youth_switches_at_14_with_a_verified_email(self):
+        User.objects.filter(pk=self.kid.pk).update(email_verified=True)
+        self.kid.refresh_from_db()
+        # Logged in by a login link, so they set a password while switching.
+        self.assertEqual(self.switch(self.kid, type='player').status_code, 400)
+        res = self.switch(self.kid, type='player', password=PASSWORD)
+        self.assertEqual(res.status_code, 200)
+        self.kid.refresh_from_db()
+        self.assertEqual(self.kid.type, 'player')
+        self.assertTrue(self.kid.check_password(PASSWORD))
+        self.assertIsNone(self.kid.parent_email)
+        # Their parent is still linked.
+        self.assertTrue(Link.objects.filter(manager=self.parent, member=self.kid, deleted=False).exists())
+        login = APIClient().post('/api/auth/login/', {'identifier': 'kid@example.com', 'password': PASSWORD}, format='json')
+        self.assertEqual(login.status_code, 200)
+
+    def test_youth_needs_a_verified_email_or_phone(self):
+        res = self.switch(self.kid, type='player', password=PASSWORD)
+        self.assertEqual(res.status_code, 403)
+        self.assertIn('Verify', res.data['error'])
+        User.objects.filter(pk=self.kid.pk).update(phone='+15551234567', phone_verified=True)
+        self.kid.refresh_from_db()
+        self.assertEqual(self.switch(self.kid, type='coach', password=PASSWORD).status_code, 200)
+
+    def test_youth_under_14_cant_switch(self):
+        User.objects.filter(pk=self.kid.pk).update(email_verified=True, birth_date=years_ago(14, days=-1))
+        self.kid.refresh_from_db()
+        self.assertEqual(self.kid.age, 13)
+        res = self.switch(self.kid, type='player', password=PASSWORD)
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(User.objects.get(pk=self.kid.pk).type, 'youth')
+
+    def test_youth_with_a_password_doesnt_need_another(self):
+        User.objects.filter(pk=self.kid.pk).update(email_verified=True)
+        self.kid.refresh_from_db()
+        self.kid.set_password(PASSWORD)
+        self.kid.save()
+        self.assertEqual(self.switch(self.kid, type='parent').status_code, 200)
 
 
 class CorsTests(TestCase):

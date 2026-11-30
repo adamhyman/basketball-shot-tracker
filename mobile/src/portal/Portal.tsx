@@ -1,14 +1,16 @@
 // The parents and coaches website: the Expo app's web build shows this instead of the shot tracker.
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, Text, View, useColorScheme } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { DARK_THEME, LIGHT_THEME, ThemeContext } from '../theme';
-import { api, fullName, loadToken, saveToken, whenSignedOut, type ApiUser } from './api';
+import { api, loadToken, saveToken, whenSignedOut, type ApiUser } from './api';
+import { AccountScreen } from './AccountScreen';
 import { AuthScreen } from './AuthScreen';
 import { Dashboard } from './Dashboard';
 import { InviteScreen } from './InviteScreen';
+import { APP_NAME, BRAND_NAME, LEGAL_PATHS, LegalScreen, legalPageFromUrl, type LegalPage } from './LegalScreen';
 import { Button } from './ui';
 
 function inviteTokenFromUrl() {
@@ -23,6 +25,26 @@ export default function Portal() {
   const [user, setUser] = useState<ApiUser | null>(null);
   const [ready, setReady] = useState(false);
   const [inviteToken, setInviteToken] = useState(inviteTokenFromUrl);
+  const [view, setView] = useState<'players' | 'account'>('players');
+  const [legalPage, setLegalPage] = useState<LegalPage | null>(legalPageFromUrl);
+
+  // The legal pages have their own addresses, so they can be linked to and the back button works.
+  useEffect(() => {
+    const onPop = () => setLegalPage(legalPageFromUrl());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const goTo = (path: string) => {
+    window.history.pushState(null, '', path);
+    setLegalPage(legalPageFromUrl());
+    window.scrollTo?.(0, 0);
+  };
+
+  const show = (next: 'players' | 'account') => {
+    if (legalPage) goTo('/');
+    setView(next);
+  };
 
   useEffect(() => {
     whenSignedOut(() => setUser(null));
@@ -39,13 +61,15 @@ export default function Portal() {
   }, []);
 
   useEffect(() => {
-    if (typeof document !== 'undefined') document.title = 'Shot Tracker';
-  }, []);
+    if (typeof document === 'undefined') return;
+    document.title = legalPage === 'privacy' ? `Privacy Policy · ${APP_NAME}` : legalPage === 'terms' ? `Terms of Service · ${APP_NAME}` : APP_NAME;
+  }, [legalPage]);
 
   const logOut = async () => {
     await api.logout().catch(() => {});
     await saveToken(null);
     setUser(null);
+    setView('players');
   };
 
   const inviteDone = () => {
@@ -54,10 +78,27 @@ export default function Portal() {
   };
 
   let page;
-  if (!ready) page = <ActivityIndicator size="large" style={{ marginTop: 48 }} />;
+  if (legalPage) page = <LegalScreen page={legalPage} />;
+  else if (!ready) page = <ActivityIndicator size="large" style={{ marginTop: 48 }} />;
   else if (inviteToken) page = <InviteScreen token={inviteToken} user={user} onSignedIn={setUser} onDone={inviteDone} />;
   else if (!user) page = <AuthScreen onSignedIn={setUser} />;
+  else if (view === 'account') page = <AccountScreen user={user} onUserChanged={setUser} />;
   else page = <Dashboard key={user.id} user={user} />;
+
+  const navLink = (key: typeof view, label: string) => (
+    <Pressable
+      onPress={() => show(key)}
+      accessibilityRole="link"
+      accessibilityState={{ selected: !legalPage && view === key }}
+      style={{
+        paddingVertical: 6,
+        borderBottomWidth: 2,
+        borderBottomColor: !legalPage && view === key ? t.accent : 'transparent',
+      }}
+    >
+      <Text style={{ color: !legalPage && view === key ? t.heading : t.mutedStrong, fontWeight: '600' }}>{label}</Text>
+    </Pressable>
+  );
 
   return (
     <ThemeContext.Provider value={theme}>
@@ -67,6 +108,8 @@ export default function Portal() {
             <View
               style={{
                 flexDirection: 'row',
+                flexWrap: 'wrap',
+                gap: 8,
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 paddingHorizontal: 16,
@@ -76,20 +119,41 @@ export default function Portal() {
                 borderBottomColor: t.grid,
               }}
             >
-              <Text style={{ fontSize: 20, fontWeight: '800', color: t.heading }}>
-                <Text style={{ color: '#e8590c' }}>●</Text> Shot Tracker
-              </Text>
-              {user && (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                  <Text style={{ color: t.mutedStrong }} numberOfLines={1}>
-                    {fullName(user)}
-                  </Text>
+              <Pressable onPress={() => show('players')} accessibilityRole="link">
+                <Text style={{ fontSize: 20, fontWeight: '800', color: t.heading }}>
+                  <Text style={{ color: '#e8590c' }}>●</Text> {APP_NAME}
+                </Text>
+              </Pressable>
+              {user && !inviteToken && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+                  {navLink('players', 'Players')}
+                  {navLink('account', 'My account')}
                   <Button label="Log out" kind="secondary" onPress={logOut} />
                 </View>
               )}
             </View>
             <ScrollView contentContainerStyle={{ padding: 16, paddingVertical: 24, maxWidth: 1120, width: '100%', alignSelf: 'center' }}>
               {page}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  justifyContent: 'center',
+                  gap: 16,
+                  marginTop: 48,
+                  paddingTop: 16,
+                  borderTopWidth: 1,
+                  borderTopColor: t.grid,
+                }}
+              >
+                <Text style={{ color: t.muted }}>© 2026 {BRAND_NAME}</Text>
+                <Pressable onPress={() => goTo(LEGAL_PATHS.privacy)} accessibilityRole="link">
+                  <Text style={{ color: t.accent }}>Privacy Policy</Text>
+                </Pressable>
+                <Pressable onPress={() => goTo(LEGAL_PATHS.terms)} accessibilityRole="link">
+                  <Text style={{ color: t.accent }}>Terms of Service</Text>
+                </Pressable>
+              </View>
             </ScrollView>
           </View>
         </SafeAreaProvider>
