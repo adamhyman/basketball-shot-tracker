@@ -71,7 +71,7 @@ export function HeatMapScreen({
   shots: Shot[];
   selected: string | null;
   setSelected: (id: string | null) => void;
-  addPlayer: (name: string) => void;
+  addPlayer?: (name: string) => void;
   rotation: Rotation;
   rotateCourt: () => void;
 }) {

@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'corsheaders',
     'rest_framework',
     'rest_framework.authtoken',
     'accounts',
@@ -65,6 +66,7 @@ MIDDLEWARE = [
     # Serves the admin's CSS and JavaScript in production.
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -155,6 +157,9 @@ STORAGES = {
 
 AUTH_USER_MODEL = 'accounts.User'
 
+# Ids are numbers the database assigns.
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
 AUTHENTICATION_BACKENDS = ['accounts.backends.EmailOrPhoneBackend']
 
 REST_FRAMEWORK = {
@@ -171,8 +176,19 @@ APP_LOGIN_URL = os.environ.get('APP_LOGIN_URL', 'shottracker://login')
 # Where a parent invite's page sends the parent. In Expo Go, the exp:// address plus /--/invite.
 APP_INVITE_URL = os.environ.get('APP_INVITE_URL', 'shottracker://invite')
 
+# The parents and coaches website (the Expo app's web build), e.g. https://shot-tracker-web.onrender.com.
+# Invite pages link to it, and it may call the API from the browser.
+WEB_APP_URL = os.environ.get('WEB_APP_URL', 'http://localhost:8081' if DEBUG else '').rstrip('/')
+
+# The website calls the API from another address. It sends a token header, not cookies.
+CORS_URLS_REGEX = r'^/api/.*$'
+if DEBUG:
+    CORS_ALLOW_ALL_ORIGINS = True
+else:
+    CORS_ALLOWED_ORIGINS = [WEB_APP_URL] if WEB_APP_URL else []
+
 # Must be an address on a domain verified in Resend, e.g. 'Shot Tracker <no-reply@yourdomain.com>'.
-DEFAULT_FROM_EMAIL = os.environ.get('EMAIL_FROM', 'Shot Tracker <no-reply@shottracker.local>')
+DEFAULT_FROM_EMAIL = os.environ.get('EMAIL_FROM', 'Basketball <no-reply@basketball.vizcrm.com>')
 
 
 # Email

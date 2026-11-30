@@ -22,13 +22,24 @@ def current_version():
 
 
 class SyncedModel(models.Model):
-    # Ids are made on the phone, so records can be created offline.
-    id = models.CharField(primary_key=True, max_length=64)
-    # When the phone made the edit. If two phones edit the same record, the newer edit wins.
+    """A record phones keep a copy of. Its id is a number the server assigns."""
+
+    # When the edit was made. If two phones edit the same record, the newer edit wins.
     updated_at = models.DateTimeField()
     version = models.BigIntegerField(db_index=True)
     # Deleted records are kept, so other phones learn about the delete.
     deleted = models.BooleanField(default=False)
+
+    class Meta:
+        abstract = True
+
+
+class PhoneRecord(SyncedModel):
+    """A record a phone can make offline. Until it syncs, the phone knows it only by its clientId, a key
+    the phone made up. The server keeps that key so a sync sent twice doesn't save the record twice,
+    and sends it back with the record so the phone can learn the record's id."""
+
+    client_id = models.CharField(max_length=64, null=True, blank=True)
 
     class Meta:
         abstract = True

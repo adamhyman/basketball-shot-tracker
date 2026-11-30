@@ -1,4 +1,4 @@
-# Render Blueprint: the Django API and its Postgres database.
+# Render Blueprint: the Django API, its Postgres database, and the parents and coaches website.
 # In Render: New > Blueprint, then pick this repository. It asks for the values marked sync: false.
 services:
   - type: web
@@ -36,6 +36,26 @@ services:
       # Where parent invite pages send the parent.
       - key: APP_INVITE_URL
         value: shottracker://invite
+      # The parents and coaches website below. Change it if Render gives the site a different address.
+      - key: WEB_APP_URL
+        value: https://shot-tracker-web.onrender.com
+
+  # The parents and coaches website: the Expo app's web build, served as static files (free).
+  - type: web
+    name: shot-tracker-web
+    runtime: static
+    rootDir: mobile
+    buildCommand: npm ci && npx expo export --platform web
+    staticPublishPath: dist
+    # The site has its own pages (like /invite), so every path loads the app.
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      # The API's address, built into the site.
+      - key: EXPO_PUBLIC_API_URL
+        value: https://shot-tracker-api-t3j9.onrender.com
 
 databases:
   - name: shot-tracker-db

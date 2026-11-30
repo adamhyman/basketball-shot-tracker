@@ -1,7 +1,9 @@
 from django.conf import settings
 from django.db import models
 
-from sync.models import SyncedModel
+from django.db.models import Q
+
+from sync.models import PhoneRecord
 
 
 class Result(models.TextChoices):
@@ -16,7 +18,14 @@ class ReboundKind(models.TextChoices):
     DEFENSIVE = 'defensive', 'Defensive'
 
 
-class PlayerRecord(SyncedModel):
+def unique_client_id(made_by):
+    # A clientId only has to be unique among the records one user made.
+    return models.UniqueConstraint(
+        fields=[made_by, 'client_id'], condition=Q(client_id__isnull=False), name='%(app_label)s_%(class)s_client_id'
+    )
+
+
+class PlayerRecord(PhoneRecord):
     player = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
     # A coach or parent may record for someone else.
     recorded_by = models.ForeignKey(
@@ -26,6 +35,7 @@ class PlayerRecord(SyncedModel):
 
     class Meta:
         abstract = True
+        constraints = [unique_client_id('recorded_by')]
 
 
 class Shot(PlayerRecord):
@@ -44,17 +54,20 @@ class Rebound(PlayerRecord):
     kind = models.CharField(max_length=10, choices=ReboundKind.choices, null=True, blank=True)
 
 
-class PracticeLocation(SyncedModel):
+class PracticeLocation(PhoneRecord):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
     name = models.CharField(max_length=100)
-    # [{"id": ..., "name": ...}]
+    # [{"id": ..., "name": ...}], with ids made on the phone; sessions refer to them by these ids.
     custom_shots = models.JSONField(default=list)
+
+    class Meta:
+        constraints = [unique_client_id('owner')]
 
     def __str__(self):
         return self.name
 
 
-class PracticeSession(SyncedModel):
+class PracticeSession(PhoneRecord):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
     location = models.ForeignKey(PracticeLocation, on_delete=models.CASCADE, related_name='sessions')
     # A practice spot key from the app, or the id of one of the location's custom shots.
@@ -62,3 +75,6 @@ class PracticeSession(SyncedModel):
     made = models.PositiveIntegerField()
     attempts = models.PositiveIntegerField()
     date = models.DateTimeField()
+
+    class Meta:
+        constraints = [unique_client_id('owner')]

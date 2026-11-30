@@ -14,7 +14,7 @@ export function PlayerPicker({
   players: Player[];
   selected: string | null;
   onSelect: (id: string | null) => void;
-  onAdd: (name: string) => void;
+  onAdd?: (name: string) => void;
 }) {
   const { styles } = useTheme();
   const [adding, setAdding] = useState(false);
@@ -30,12 +30,16 @@ export function PlayerPicker({
             <Text style={[styles.chipText, selected === p.id && styles.chipTextOn]}>{p.name}</Text>
           </Pressable>
         ))}
-        <Pressable onPress={() => setAdding(true)} style={[styles.chip, styles.chipAdd]}>
-          <Text style={styles.chipText}>+ Player</Text>
-        </Pressable>
+        {onAdd && (
+          <Pressable onPress={() => setAdding(true)} style={[styles.chip, styles.chipAdd]}>
+            <Text style={styles.chipText}>+ Player</Text>
+          </Pressable>
+        )}
       </ScrollView>
 
-      <NamePrompt visible={adding} title="New player" placeholder="Name" onSubmit={onAdd} onClose={() => setAdding(false)} />
+      {onAdd && (
+        <NamePrompt visible={adding} title="New player" placeholder="Name" onSubmit={onAdd} onClose={() => setAdding(false)} />
+      )}
     </View>
   );
 }

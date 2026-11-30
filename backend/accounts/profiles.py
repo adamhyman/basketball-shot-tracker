@@ -1,0 +1,50 @@
+"""Profile fields that people set on themselves, or on the youth they manage."""
+
+from django.core.exceptions import ValidationError
+
+from .models import User, normalize_email, normalize_phone
+
+
+def parse_id(value):
+    """The id as a number, or None if it isn't one. Ids are whole numbers the server assigns."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _text(data, field, max_length=150):
+    value = data.get(field)
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise ValidationError(f'{field} must be text.')
+    return value.strip()[:max_length]
+
+
+def apply_profile(user, data, editor):
+    """Sets the user's name, email, phone and, for a youth edited by their coach or parent, their parent's
+    email and phone, from data in the API's field names. Doesn't save. Raises ValidationError.
+    Returns True when the parent email is set to a new address, so the parent should get an invite."""
+    user.first_name = _text(data, 'firstName')
+    user.last_name = _text(data, 'lastName')
+    email = normalize_email(_text(data, 'email', 254))
+    phone = normalize_phone(_text(data, 'phone', 30))
+    if email != user.email:
+        user.email, user.email_verified = email, False
+    if phone != user.phone:
+        user.phone, user.phone_verified = phone, False
+
+    if user.type != User.Type.YOUTH:
+        user.parent_email = user.parent_phone = None
+        return False
+    if user.pk is not None and editor.pk == user.pk:
+        # Only the youth's coach or parent sets these; a youth's own edits leave them alone.
+        return False
+    try:
+        parent_email = normalize_email(_text(data, 'parentEmail', 254))
+        parent_phone = normalize_phone(_text(data, 'parentPhone', 30))
+    except ValidationError as e:
+        raise ValidationError(f'Parent: {e.messages[0]}')
+    invite = bool(parent_email) and parent_email != user.parent_email
+    user.parent_email, user.parent_phone = parent_email, parent_phone
+    return invite

@@ -1,0 +1,229 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from 'react-native';
+
+import { type FreeThrow, type Player, type Rebound, type Shot } from '../model';
+import { useTheme } from '../theme';
+import { type Rotation } from '../court/geometry';
+import { StatsScreen } from '../screens/StatsScreen';
+import { HeatMapScreen } from '../screens/HeatMapScreen';
+import { api, ApiError, fullName, type ApiLink, type ApiUser, type SyncData } from './api';
+import { ManageYouth, YouthForm } from './ManageYouth';
+import { Button, Card, Choice, Message } from './ui';
+
+type Entry = { user: ApiUser; link: ApiLink | null; label: string };
+
+type Section = 'stats' | 'heat' | 'manage';
+
+const ROLE_LABEL = { coach: 'Coach', parent: 'Parent' };
+
+// The phone app's screens use text ids; the server's are numbers.
+const withTextIds = <T extends { id: number; playerId: number }>(records: T[]) =>
+  records.map((r) => ({ ...r, id: String(r.id), playerId: String(r.playerId) }));
+
+export function Dashboard({ user }: { user: ApiUser }) {
+  const { t } = useTheme();
+  const { width } = useWindowDimensions();
+  const wide = width >= 860;
+  const [data, setData] = useState<SyncData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [slow, setSlow] = useState(false);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [section, setSection] = useState<Section>('stats');
+  const [rotation, setRotation] = useState<Rotation>(0);
+
+  const load = useCallback(async () => {
+    setError(null);
+    // The free server sleeps when nobody's used it for a while and takes up to a minute to wake.
+    const timer = setTimeout(() => setSlow(true), 4000);
+    try {
+      setData((await api.load()).changes);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Something went wrong.');
+    } finally {
+      clearTimeout(timer);
+      setSlow(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const entries = useMemo<Entry[]>(() => {
+    if (!data) return [];
+    const users = new Map(data.users.map((u) => [u.id, u]));
+    const mine = data.links.filter((l) => l.managerId === user.id && !l.deleted && users.has(l.memberId));
+    const list: Entry[] = mine
+      .map((l) => ({ user: users.get(l.memberId)!, link: l, label: ROLE_LABEL[l.role] }))
+      .sort((a, b) => fullName(a.user).localeCompare(fullName(b.user)));
+    const hasOwnStats = [data.shots, data.freeThrows, data.rebounds].some((records) =>
+      records.some((r) => r.playerId === user.id),
+    );
+    if (user.type === 'player' || user.type === 'youth' || hasOwnStats) {
+      list.unshift({ user: users.get(user.id) ?? user, link: null, label: 'You' });
+    }
+    return list;
+  }, [data, user]);
+
+  const records = useMemo(
+    () =>
+      data && {
+        shots: withTextIds(data.shots) as Shot[],
+        freeThrows: withTextIds(data.freeThrows) as FreeThrow[],
+        rebounds: withTextIds(data.rebounds) as Rebound[],
+      },
+    [data],
+  );
+
+  const current = entries.find((e) => e.user.id === selected) ?? (wide ? entries[0] : undefined);
+  const canAdd = user.type === 'coach' || user.type === 'parent';
+
+  const select = (id: number) => {
+    setSelected(id);
+    setAdding(false);
+    setNote(null);
+    setSection('stats');
+  };
+
+  const changed = (next: SyncData, message?: string | null) => {
+    setData(next);
+    setNote(message ?? null);
+  };
+
+  if (!data) {
+    return (
+      <View style={{ alignItems: 'center', padding: 48, gap: 12 }}>
+        {error ? (
+          <>
+            <Message text={error} />
+            <Button label="Try again" onPress={load} />
+          </>
+        ) : (
+          <>
+            <ActivityIndicator size="large" />
+            {slow && <Text style={{ color: t.muted }}>Waking up the server. This can take up to a minute.</Text>}
+          </>
+        )}
+      </View>
+    );
+  }
+
+  const list = (
+    <View style={{ gap: 8 }}>
+      <Text style={{ fontSize: 13, fontWeight: '700', color: t.muted, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+        Players
+      </Text>
+      {entries.length === 0 && (
+        <Text style={{ color: t.muted, lineHeight: 20 }}>
+          {canAdd ? 'No players yet. Add your first one.' : 'No players yet. A coach or parent can add you.'}
+        </Text>
+      )}
+      {entries.map((e) => {
+        const on = current?.user.id === e.user.id && !adding;
+        return (
+          <Pressable
+            key={e.user.id}
+            onPress={() => select(e.user.id)}
+            accessibilityRole="button"
+            accessibilityState={{ selected: on }}
+            style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({
+              padding: 12,
+              borderRadius: 10,
+              backgroundColor: on ? '#1971c2' : hovered ? t.chip : t.surface,
+              borderWidth: 1,
+              borderColor: on ? '#1971c2' : t.grid,
+            })}
+          >
+            <Text style={{ fontSize: 16, fontWeight: '600', color: on ? '#fff' : t.heading }}>{fullName(e.user)}</Text>
+            <Text style={{ fontSize: 13, color: on ? '#d0ebff' : t.muted, marginTop: 2 }}>
+              {e.label === 'You' ? 'You' : `You're their ${e.label.toLowerCase()}`}
+            </Text>
+          </Pressable>
+        );
+      })}
+      {canAdd && (
+        <Button
+          label="+ Add a youth player"
+          kind={adding ? 'primary' : 'secondary'}
+          onPress={() => {
+            setAdding(true);
+            setNote(null);
+          }}
+        />
+      )}
+      {data.managers.length > 0 && (
+        <Text style={{ color: t.muted, fontSize: 13, marginTop: 8 }}>
+          Following you: {data.managers.map(fullName).join(', ')}
+        </Text>
+      )}
+    </View>
+  );
+
+  let detail = null;
+  if (adding) {
+    detail = (
+      <Card title="Add a youth player">
+        <YouthForm
+          onCancel={() => setAdding(false)}
+          onSaved={(next, id, message) => {
+            changed(next, message);
+            setAdding(false);
+            setSelected(id);
+            setSection('manage');
+          }}
+        />
+      </Card>
+    );
+  } else if (current) {
+    const player: Player = { id: String(current.user.id), name: fullName(current.user) };
+    const manageable = current.link !== null && current.user.type === 'youth';
+    const sections: { key: Section; label: string }[] = [
+      { key: 'stats', label: 'Stats' },
+      { key: 'heat', label: 'Heat map' },
+      ...(manageable ? [{ key: 'manage' as const, label: 'Manage' }] : []),
+    ];
+    const shown = sections.some((s) => s.key === section) ? section : 'stats';
+    detail = (
+      <View style={{ gap: 12 }}>
+        {!wide && (
+          <Pressable onPress={() => setSelected(null)} accessibilityRole="button">
+            <Text style={{ color: t.accent }}>‹ All players</Text>
+          </Pressable>
+        )}
+        <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>{player.name}</Text>
+        <Choice options={sections} value={shown} onChange={setSection} />
+        {shown === 'stats' && (
+          <StatsScreen players={[player]} shots={records!.shots} freeThrows={records!.freeThrows} rebounds={records!.rebounds} />
+        )}
+        {shown === 'heat' && (
+          <View style={{ height: 760, maxWidth: 520 }}>
+            <HeatMapScreen
+              players={[player]}
+              shots={records!.shots}
+              selected={player.id}
+              setSelected={() => {}}
+              rotation={rotation}
+              rotateCourt={() => setRotation((r) => ((r + 90) % 360) as Rotation)}
+            />
+          </View>
+        )}
+        {shown === 'manage' && current.link && <ManageYouth youth={current.user} link={current.link} onChanged={changed} />}
+      </View>
+    );
+  }
+
+  const showList = wide || (!current && !adding);
+  return (
+    <View style={{ flexDirection: wide ? 'row' : 'column', gap: 24, alignItems: 'flex-start' }}>
+      {showList && <View style={{ width: wide ? 280 : '100%' }}>{list}</View>}
+      {detail && (
+        <View style={{ flex: 1, width: wide ? undefined : '100%', minWidth: 0 }}>
+          <Message text={note} kind="success" />
+          {detail}
+        </View>
+      )}
+    </View>
+  );
+}

@@ -23,6 +23,8 @@ Emails (verification and claim codes) are printed in the runserver terminal whil
 
 Render generates `DJANGO_SECRET_KEY` and connects `DATABASE_URL`. Migrations run each time the server starts. To make an admin account, set `DJANGO_SUPERUSER_EMAIL` and `DJANGO_SUPERUSER_PASSWORD` in the service's Environment tab. Each start creates that account as a superuser if it doesn't exist (or promotes it if it does), and never changes an existing password.
 
+The Blueprint also makes `shot-tracker-web`, the parents and coaches website. `WEB_APP_URL` must be that site's address: invite pages link to it, and only that address may call the API from a browser. While developing, any address may.
+
 Locally nothing changes: with no `DATABASE_URL` it uses SQLite, and with no `RESEND_API_KEY` emails print in the terminal.
 
 ## Apps
@@ -45,6 +47,7 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/verify-email/confirm/` | `code` | |
 | `POST /api/auth/claim/start/` | `email` | Emails a code to a user a coach or parent added |
 | `POST /api/auth/claim/finish/` | `email, code, password` | Sets the password, returns `{token, user}` |
+| `POST /api/auth/youth/` | `firstName, lastName, email, phone, parentEmail, parentPhone` | A coach or parent adds a Youth, linked to them. Returns `{user, link}` |
 | `POST /api/auth/login-links/` | `userId` | A parent makes a one-time login link for their Youth. Returns `{url, expiresAt}` |
 | `POST /api/auth/login-links/use/` | `token` | Logs in with a login link's token. Returns `{token, user}` |
 | `POST /api/auth/parent-invites/` | `youthId, via` (`email` or `phone`) | A youth's coach or parent invites the youth's parent. Email is sent by the server; phone returns `{phone, message, url, expiresAt}` for the app to text |
@@ -54,7 +57,7 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 
 ## Youth accounts and login links
 
-Only a coach or parent can add a Youth; nobody can register as one. A coach or parent adds a Youth (first and last name, email, phone, and optionally `parentEmail` and `parentPhone`) by syncing a `users` record with `type: "youth"`. The server links the Youth to whoever added them, with the role matching their account type (coach or parent). A phone can send its own `links` record for the pair in the same sync instead, and then that one is used.
+Only a coach or parent can add a Youth; nobody can register as one. A coach or parent adds a Youth (first and last name, email, phone, and optionally `parentEmail` and `parentPhone`) with `POST /api/auth/youth/`, which needs a connection. The server links the Youth to whoever added them, with the role matching their account type (coach or parent). Later edits to the Youth can be made by syncing, including offline.
 
 To get the child onto their own device, the parent makes a login link and shares it by email or iMessage.
 
@@ -72,6 +75,10 @@ The link opens `/login/<token>/`, a page whose button opens the app at `APP_LOGI
 
 ## How sync works
 
-Every record has an id made on the phone, an `updatedAt` time, and a `deleted` flag. The phone sends what changed since its last sync along with the `cursor` from that sync. The server saves what the user may change (if two phones edited the same record, the newer edit wins), then returns everything the user can see that changed after the cursor, plus a new cursor.
+Every record has a numeric id the server assigns, an `updatedAt` time, and a `deleted` flag. The phone sends what changed since its last sync along with the `cursor` from that sync. The server saves what the user may change (if two phones edited the same record, the newer edit wins), then returns everything the user can see that changed after the cursor, plus a new cursor.
 
-A user can see and record for themselves and for anyone they manage through a `Link`. For now a link can only point at a user you added; linking existing accounts will need an invite flow.
+Shots, free throws, rebounds, practice locations, and practice sessions can be recorded offline. Until one syncs it has no id, so the phone sends it with a `clientId`: a key it makes up, unique among the records that user made. The server saves the `clientId` with the record and sends it back alongside the new id, so the phone can match them up. Sending the same `clientId` again updates the record instead of adding another, so a sync that failed partway can just be sent again. A practice session made offline names its location by `locationClientId` until the location has an id.
+
+Accounts and links can't be made by syncing: they need a connection. Several accounts can be logged in on one phone (say, two kids), and each syncs with its own token.
+
+A user can see and record for themselves and for anyone they manage through a `Link`. Links are made when a coach or parent adds a Youth, or when a parent accepts an invite. See [`sync/views.py`](sync/views.py) for the details.

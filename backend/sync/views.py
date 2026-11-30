@@ -2,12 +2,25 @@
 
 The phone sends the changes it made since its last sync, plus the cursor from that sync:
 
-    {"cursor": 41, "changes": {"shots": [{"id": ..., "playerId": ..., "updatedAt": ..., ...}], ...}}
+    {"cursor": 41, "changes": {"shots": [{"clientId": "a1", "playerId": 7, "updatedAt": ..., ...}], ...}}
 
-The server saves what the user is allowed to change, then answers with everything the user can see
-that changed after the cursor (including the user's own changes, as saved), and a new cursor:
+Ids are whole numbers the server assigns. A record the phone made, maybe while offline, doesn't have one
+yet, so the phone sends it with a clientId instead: text of up to 64 characters that's unique among the
+records that user made. Sending a clientId again updates that record instead of adding another, so a sync
+that failed partway can simply be sent again. Records that have synced are sent with their id.
 
-    {"cursor": 57, "changes": {...}, "rejected": [{"type": "shots", "id": ..., "reason": ...}]}
+Phones can make shots, free throws, rebounds, practice locations, and practice sessions. They can't make
+users or links: accounts are made online (signing up, or POST /api/auth/youth/), and the server makes
+links. Syncing can edit users and delete links.
+
+A practice session names its location by locationId, or by locationClientId when the phone made the
+location and hasn't learned its id yet.
+
+The server saves what the user is allowed to change, then answers with everything the user can see that
+changed after the cursor (including the user's own changes, as saved, with their ids and clientIds), and a
+new cursor:
+
+    {"cursor": 57, "changes": {...}, "rejected": [{"type": "shots", "id": null, "clientId": "a1", "reason": ...}]}
 
 Times are milliseconds since 1970, as in the app. To delete a record, send {"id", "updatedAt", "deleted": true}.
 With cursor 0 the answer is everything, without deleted records.
@@ -19,12 +32,12 @@ from datetime import UTC, datetime
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Q
-from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from accounts.invites import email_invite
-from accounts.models import Link, User, new_id, normalize_email, normalize_phone
+from accounts.models import Link, User
+from accounts.profiles import apply_profile, parse_id
 from tracker.models import FreeThrow, PracticeLocation, PracticeSession, Rebound, ReboundKind, Result, Shot
 
 from .models import current_version, next_version
@@ -79,12 +92,17 @@ def choice(rec, field, choices, required=True):
     return value
 
 
+def client_id_of(rec, field='clientId'):
+    value = rec.get(field)
+    if not isinstance(value, str) or not 0 < len(value) <= 64:
+        raise Reject(f'{field} must be text of at most 64 characters.')
+    return value
+
+
 class Context:
     def __init__(self, user, request=None):
         self.user = user
         self.request = request
-        # Youth added in this sync. Each gets a link to the user unless the phone sent one.
-        self.new_youth = []
         # Users whose data this user can see and record: themselves plus the users they manage.
         self.players = {user.pk} | set(
             Link.objects.filter(manager=user, deleted=False).values_list('member_id', flat=True)
@@ -98,6 +116,8 @@ class Entity:
     """How one kind of record is checked, saved, and sent to phones."""
 
     model = None
+    # The field naming the user who made a record, which scopes its clientId. None if phones can't make them.
+    made_by = None
 
     def visible(self, ctx):
         """Records this user can see."""
@@ -116,29 +136,36 @@ class Entity:
     def after_save(self, obj, ctx):
         pass
 
-    def finish(self, ctx):
-        """Runs after all of this sync's records of this kind are saved."""
-
     def for_players(self, ids):
         """Everything about these players, for when they become visible to the user."""
         return self.model.objects.none()
 
+    def find(self, rec, ctx):
+        """The saved record this one is about: by id, or by clientId among the user's records.
+        None for a new record."""
+        if rec.get('id') is not None:
+            pk = parse_id(rec['id'])
+            saved = self.model.objects.filter(pk=pk).first() if pk else None
+            if saved is None:
+                raise Reject('No record has that id.')
+            return saved
+        if self.made_by is None:
+            raise Reject('Send the id of a saved record. These can\'t be made by syncing.')
+        return self.model.objects.filter(**{self.made_by: ctx.user, 'client_id': client_id_of(rec)}).first()
+
     def apply(self, rec, ctx):
-        """Saves one record. Returns False if the server already had a newer edit."""
-        record_id = rec.get('id')
-        if not isinstance(record_id, str) or not 0 < len(record_id) <= 64:
-            raise Reject('id must be text of at most 64 characters.')
+        """Saves one record. Returns the record's id if the server already had a newer edit, else None."""
         updated_at = to_time(rec.get('updatedAt'), 'updatedAt')
         deleting = rec.get('deleted') is True
-        saved = self.model.objects.filter(pk=record_id).first()
+        saved = self.find(rec, ctx)
         if saved is None:
             if deleting:
-                return True  # never reached the server, so there is nothing to delete
+                return None  # never reached the server, so there is nothing to delete
         elif not self.can_change(saved, ctx):
             raise Reject('Not allowed.')
         elif saved.updated_at >= updated_at:
-            return False
-        obj = saved or self.model(id=record_id)
+            return saved.pk
+        obj = saved or self.model(client_id=rec['clientId'], **{self.made_by: ctx.user})
         if not deleting:
             for name, value in self.fields(rec, ctx, saved).items():
                 setattr(obj, name, value)
@@ -147,7 +174,7 @@ class Entity:
         obj.version = ctx.version
         obj.save()
         self.after_save(obj, ctx)
-        return True
+        return None
 
     def changed(self, ctx, cursor, new_cursor):
         records = self.visible(ctx).filter(version__gt=cursor, version__lte=new_cursor)
@@ -161,68 +188,40 @@ class Users(Entity):
         return User.objects.filter(pk__in=ctx.players)
 
     def can_change(self, obj, ctx):
-        # Your own profile, or someone you added who hasn't claimed their account yet.
+        # Your own profile, or someone you manage or added who hasn't claimed their account yet.
         return obj.pk == ctx.user.pk or (not obj.claimed and (obj.pk in ctx.players or obj.created_by_id == ctx.user.pk))
 
     def apply(self, rec, ctx):
-        record_id = rec.get('id')
-        if not isinstance(record_id, str) or not 0 < len(record_id) <= 64:
-            raise Reject('id must be text of at most 64 characters.')
+        if rec.get('id') is None:
+            raise Reject('Add youth players with POST /api/auth/youth/, not by syncing.')
         if rec.get('deleted') is True:
             raise Reject('Users can\'t be deleted by syncing. Delete the link instead.')
         updated_at = to_time(rec.get('updatedAt'), 'updatedAt')
-        obj = User.objects.filter(pk=record_id).first()
-        is_new = obj is None
-        if obj is None:
-            # Someone this user is adding, e.g. a coach adding a player. They can claim the account later.
-            obj = User(id=record_id, created_by=ctx.user)
-            obj.set_unusable_password()
-        elif not self.can_change(obj, ctx):
+        obj = self.find(rec, ctx)
+        if not self.can_change(obj, ctx):
             raise Reject('Not allowed.')
-        elif obj.updated_at >= updated_at:
-            return False
-        obj.first_name = text(rec, 'firstName', 150, required=False)
-        obj.last_name = text(rec, 'lastName', 150, required=False)
+        if obj.updated_at >= updated_at:
+            return obj.pk
         user_type = choice(rec, 'type', User.Type.values)
         if (
             user_type == User.Type.YOUTH
-            and (is_new or obj.type != User.Type.YOUTH)
+            and obj.type != User.Type.YOUTH
             and ctx.user.type not in (User.Type.COACH, User.Type.PARENT)
         ):
             raise Reject('Only coaches and parents can add youth players.')
         obj.type = user_type
         try:
-            email = normalize_email(rec.get('email'))
-            phone = normalize_phone(rec.get('phone'))
+            invite_parent = apply_profile(obj, rec, ctx.user)
         except ValidationError as e:
             raise Reject(e.messages[0])
-        if email != obj.email:
-            obj.email, obj.email_verified = email, False
-        if phone != obj.phone:
-            obj.phone, obj.phone_verified = phone, False
-        invite_parent = False
-        if obj.type != User.Type.YOUTH:
-            obj.parent_email = obj.parent_phone = None
-        elif obj.pk != ctx.user.pk:
-            # Only the youth's coach or parent sets these; a youth's own edits leave them alone.
-            try:
-                parent_email = normalize_email(rec.get('parentEmail'))
-                parent_phone = normalize_phone(rec.get('parentPhone'))
-            except ValidationError as e:
-                raise Reject(f'Parent: {e.messages[0]}')
-            invite_parent = bool(parent_email) and parent_email != obj.parent_email
-            obj.parent_email, obj.parent_phone = parent_email, parent_phone
         obj.updated_at = updated_at
         try:
             obj.save()
         except IntegrityError:
             raise Reject('That email or phone number belongs to another account.')
-        if is_new and obj.type == User.Type.YOUTH:
-            ctx.new_youth.append(obj.pk)
-            ctx.players.add(obj.pk)
         if invite_parent and ctx.request is not None:
             email_invite(ctx.request, obj, ctx.user)
-        return True
+        return None
 
     def changed(self, ctx, cursor, new_cursor):
         return self.visible(ctx).filter(version__gt=cursor, version__lte=new_cursor)
@@ -244,49 +243,19 @@ class Links(Entity):
         return obj.manager_id == ctx.user.pk
 
     def fields(self, rec, ctx, obj):
-        if rec.get('managerId') != ctx.user.pk:
-            raise Reject('managerId must be you.')
-        member_id = rec.get('memberId')
-        if obj is not None:
-            if member_id != obj.member_id:
-                raise Reject('memberId can\'t be changed.')
-        else:
-            # For now you can only link users you added. Linking existing accounts needs an invite.
-            if not User.objects.filter(pk=member_id, created_by=ctx.user).exists():
-                raise Reject('You can only link users you added.')
-        return {
-            'manager': ctx.user,
-            'member_id': member_id,
-            'role': choice(rec, 'role', Link.Role.values),
-        }
+        raise Reject('Links can only be deleted by syncing.')
 
     def after_save(self, obj, ctx):
         if obj.deleted:
             ctx.players.discard(obj.member_id)
-        else:
-            ctx.players.add(obj.member_id)
-
-    def finish(self, ctx):
-        # A youth is always linked to the coach or parent who added them.
-        for youth_id in ctx.new_youth:
-            if not Link.objects.filter(manager=ctx.user, member_id=youth_id, deleted=False).exists():
-                Link.objects.create(
-                    id=new_id(), manager=ctx.user, member_id=youth_id, role=ctx.user.type,
-                    updated_at=timezone.now(), version=ctx.version,
-                )
 
     def to_json(self, obj):
-        return {
-            'id': obj.id,
-            'managerId': obj.manager_id,
-            'memberId': obj.member_id,
-            'role': obj.role,
-            'updatedAt': to_ms(obj.updated_at),
-            'deleted': obj.deleted,
-        }
+        return obj.to_json()
 
 
 class PlayerRecords(Entity):
+    made_by = 'recorded_by'
+
     def visible(self, ctx):
         return self.model.objects.filter(player_id__in=ctx.players)
 
@@ -295,12 +264,9 @@ class PlayerRecords(Entity):
 
     def fields(self, rec, ctx, obj):
         player_id = rec.get('playerId')
-        if player_id not in ctx.players:
+        if parse_id(player_id) is None or player_id not in ctx.players:
             raise Reject('You can\'t record for that player.')
-        fields = {'player_id': player_id, 'date': to_time(rec.get('date'), 'date')}
-        if obj is None:
-            fields['recorded_by'] = ctx.user
-        return fields | self.own_fields(rec)
+        return {'player_id': player_id, 'date': to_time(rec.get('date'), 'date')} | self.own_fields(rec)
 
     def own_fields(self, rec):
         return {}
@@ -311,6 +277,7 @@ class PlayerRecords(Entity):
     def to_json(self, obj):
         return {
             'id': obj.id,
+            'clientId': obj.client_id,
             'playerId': obj.player_id,
             'date': to_ms(obj.date),
             'updatedAt': to_ms(obj.updated_at),
@@ -359,6 +326,7 @@ class Rebounds(PlayerRecords):
 
 class PracticeLocations(Entity):
     model = PracticeLocation
+    made_by = 'owner'
 
     def visible(self, ctx):
         return PracticeLocation.objects.filter(owner=ctx.user)
@@ -374,7 +342,6 @@ class PracticeLocations(Entity):
         ):
             raise Reject('customShots must be a list of {id, name}.')
         return {
-            'owner': ctx.user,
             'name': text(rec, 'name', 100),
             'custom_shots': [{'id': c['id'][:64], 'name': c['name'][:100]} for c in custom_shots],
         }
@@ -382,6 +349,7 @@ class PracticeLocations(Entity):
     def to_json(self, obj):
         return {
             'id': obj.id,
+            'clientId': obj.client_id,
             'name': obj.name,
             'customShots': obj.custom_shots,
             'updatedAt': to_ms(obj.updated_at),
@@ -391,6 +359,7 @@ class PracticeLocations(Entity):
 
 class PracticeSessions(Entity):
     model = PracticeSession
+    made_by = 'owner'
 
     def visible(self, ctx):
         return PracticeSession.objects.filter(owner=ctx.user)
@@ -399,15 +368,18 @@ class PracticeSessions(Entity):
         return obj.owner_id == ctx.user.pk
 
     def fields(self, rec, ctx, obj):
-        location_id = rec.get('locationId')
-        if not PracticeLocation.objects.filter(pk=location_id, owner=ctx.user).exists():
-            raise Reject('Unknown locationId.')
+        locations = PracticeLocation.objects.filter(owner=ctx.user)
+        if rec.get('locationId') is not None:
+            location = locations.filter(pk=parse_id(rec['locationId']) or 0).first()
+        else:
+            location = locations.filter(client_id=client_id_of(rec, 'locationClientId')).first()
+        if location is None:
+            raise Reject('Unknown location.')
         made, attempts = count(rec, 'made'), count(rec, 'attempts')
         if made > attempts:
             raise Reject('made can\'t be more than attempts.')
         return {
-            'owner': ctx.user,
-            'location_id': location_id,
+            'location': location,
             'shot': text(rec, 'shot', 64),
             'made': made,
             'attempts': attempts,
@@ -417,6 +389,7 @@ class PracticeSessions(Entity):
     def to_json(self, obj):
         return {
             'id': obj.id,
+            'clientId': obj.client_id,
             'locationId': obj.location_id,
             'shot': obj.shot,
             'made': obj.made,
@@ -427,7 +400,7 @@ class PracticeSessions(Entity):
         }
 
 
-# Saved in this order, so a new player's user and link exist before their shots.
+# Saved in this order, so a location exists before the sessions at it.
 ENTITIES = {
     'users': Users(),
     'links': Links(),
@@ -437,6 +410,13 @@ ENTITIES = {
     'freeThrows': FreeThrows(),
     'rebounds': Rebounds(),
 }
+
+
+def describe(rec):
+    """How a rejected record is identified back to the phone."""
+    if not isinstance(rec, dict):
+        return {'id': None, 'clientId': None}
+    return {'id': rec.get('id'), 'clientId': rec.get('clientId')}
 
 
 @api_view(['POST'])
@@ -462,13 +442,13 @@ def sync(request):
                     if not isinstance(rec, dict):
                         raise Reject('Each record must be an object.')
                     with transaction.atomic():
-                        if not entity.apply(rec, ctx):
-                            stale[key].add(rec['id'])
+                        newer = entity.apply(rec, ctx)
+                    if newer is not None:
+                        stale[key].add(newer)
                 except Reject as e:
-                    rejected.append({'type': key, 'id': rec.get('id') if isinstance(rec, dict) else None, 'reason': str(e)})
+                    rejected.append({'type': key, **describe(rec), 'reason': str(e)})
                 except IntegrityError:
-                    rejected.append({'type': key, 'id': rec.get('id'), 'reason': 'Conflicts with another record.'})
-            entity.finish(ctx)
+                    rejected.append({'type': key, **describe(rec), 'reason': 'Conflicts with another record.'})
 
         new_cursor = current_version()
         # Players linked since the cursor: send their whole history, not just recent changes.
@@ -486,7 +466,7 @@ def sync(request):
                 records = records | entity.visible(ctx).filter(pk__in=stale[key])
             if new_players:
                 records = records | entity.for_players(new_players)
-            result[key] = [entity.to_json(obj) for obj in records.distinct()]
+            result[key] = [entity.to_json(obj) for obj in records.distinct().order_by('pk')]
         # People who manage this user (coaches, parents): names only.
         managers = User.objects.filter(member_links__member=request.user, member_links__deleted=False)
         result['managers'] = [u.to_json(full=False) for u in managers.distinct()]

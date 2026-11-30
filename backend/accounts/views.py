@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.shortcuts import render
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, permission_classes
@@ -16,8 +17,11 @@ from rest_framework.response import Response
 from .backends import find_user
 from . import invites
 from .codes import send_code, use_code
+from sync.models import next_version
+
 from .login_links import create_link, use_link
 from .models import Link, User, VerificationCode, normalize_email, normalize_phone
+from .profiles import apply_profile, parse_id
 
 
 def error(message, code=status.HTTP_400_BAD_REQUEST):
@@ -155,7 +159,7 @@ def login_link_create(request):
     """A parent makes a one-time link that logs their youth in on another device.
     Making a new link stops the earlier one from working."""
     youth = User.objects.filter(
-        pk=request.data.get('userId'),
+        pk=parse_id(request.data.get('userId')),
         type=User.Type.YOUTH,
         manager_links__manager=request.user,
         manager_links__role=Link.Role.PARENT,
@@ -191,8 +195,37 @@ def login_link_use(request):
 def managed_youth(user, youth_id):
     """The youth with this id if the user manages them as a coach or parent, else None."""
     return User.objects.filter(
-        pk=youth_id, type=User.Type.YOUTH, manager_links__manager=user, manager_links__deleted=False
+        pk=parse_id(youth_id), type=User.Type.YOUTH, manager_links__manager=user, manager_links__deleted=False
     ).first()
+
+
+@api_view(['POST'])
+def youth_create(request):
+    """A coach or parent adds a youth player, who is linked to them. Takes firstName, lastName, email,
+    phone, parentEmail and parentPhone. A parent email gets an invite to follow the youth."""
+    user = request.user
+    if user.type not in (User.Type.COACH, User.Type.PARENT):
+        return error('Only coaches and parents can add youth players.', status.HTTP_403_FORBIDDEN)
+    youth = User(type=User.Type.YOUTH, created_by=user)
+    # They can't log in until a parent sends them a login link, or they claim the account.
+    youth.set_unusable_password()
+    try:
+        invite_parent = apply_profile(youth, request.data, user)
+    except ValidationError as e:
+        return error(e.messages[0])
+    if not youth.first_name:
+        return error('Enter a first name.')
+    with transaction.atomic():
+        try:
+            youth.save()
+        except IntegrityError:
+            return error('That email or phone number belongs to another account.', status.HTTP_409_CONFLICT)
+        link = Link.objects.create(
+            manager=user, member=youth, role=user.type, updated_at=timezone.now(), version=next_version()
+        )
+        if invite_parent:
+            invites.email_invite(request, youth, user)
+    return Response({'user': youth.to_json(), 'link': link.to_json()}, status=status.HTTP_201_CREATED)
 
 
 @api_view(['POST'])
@@ -259,5 +292,8 @@ def parent_invite_accept(request):
 def parent_invite_page(request, token):
     """The page the parent opens from the email or text. Like login links, it only hands the token to
     the app, since message apps open links themselves to show previews."""
-    app_url = f'{settings.APP_INVITE_URL}?{urlencode({"token": token})}'
-    return render(request, 'accounts/parent_invite.html', {'app_url': app_url})
+    query = urlencode({'token': token})
+    web_url = f'{settings.WEB_APP_URL}/invite?{query}' if settings.WEB_APP_URL else None
+    return render(
+        request, 'accounts/parent_invite.html', {'app_url': f'{settings.APP_INVITE_URL}?{query}', 'web_url': web_url}
+    )

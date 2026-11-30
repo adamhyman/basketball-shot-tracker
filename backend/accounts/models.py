@@ -1,5 +1,4 @@
 import re
-import secrets
 
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.core.exceptions import ValidationError
@@ -8,10 +7,6 @@ from django.db import models, transaction
 from django.utils import timezone
 
 from sync.models import SyncedModel, next_version
-
-
-def new_id():
-    return secrets.token_hex(8)
 
 
 def normalize_email(value):
@@ -64,8 +59,6 @@ class User(AbstractBaseUser, PermissionsMixin):
         YOUTH = 'youth', 'Youth'
         PARENT = 'parent', 'Parent'
 
-    # Users added by a coach or parent get their id from the phone, like other synced records.
-    id = models.CharField(primary_key=True, max_length=64, default=new_id)
     first_name = models.CharField(max_length=150, blank=True)
     last_name = models.CharField(max_length=150, blank=True)
     # Either one can be used to log in, so each must be unique when set.
@@ -154,6 +147,16 @@ class Link(SyncedModel):
 
     def __str__(self):
         return f'{self.manager} → {self.member} ({self.role})'
+
+    def to_json(self):
+        return {
+            'id': self.id,
+            'managerId': self.manager_id,
+            'memberId': self.member_id,
+            'role': self.role,
+            'updatedAt': round(self.updated_at.timestamp() * 1000),
+            'deleted': self.deleted,
+        }
 
 
 class VerificationCode(models.Model):

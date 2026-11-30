@@ -17,7 +17,7 @@ from django.utils import timezone
 from sync.models import next_version
 
 from .login_links import hash_token
-from .models import Link, ParentInvite, User, new_id
+from .models import Link, ParentInvite, User
 
 LIFETIME = timedelta(days=30)
 RESEND_WAIT = timedelta(seconds=60)
@@ -103,6 +103,6 @@ def accept(invite, user):
     invite.delete()
     if not Link.objects.filter(manager=user, member=youth, deleted=False).exists():
         Link.objects.create(
-            id=new_id(), manager=user, member=youth, role=Link.Role.PARENT,
+            manager=user, member=youth, role=Link.Role.PARENT,
             updated_at=timezone.now(), version=next_version(),
         )

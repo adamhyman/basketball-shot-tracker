@@ -1,0 +1,254 @@
+import { useState } from 'react';
+import { Linking, Text, View } from 'react-native';
+
+import { useTheme } from '../theme';
+import { api, ApiError, fullName, type ApiLink, type ApiUser, type SyncData } from './api';
+import { Button, Card, copy, Field, Message } from './ui';
+
+const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
+
+// Adds a youth, or edits one this user manages. The server links a new youth to whoever added them,
+// and emails an invite when the parent email is new.
+export function YouthForm({
+  youth,
+  onSaved,
+  onCancel,
+}: {
+  youth?: ApiUser;
+  onSaved: (data: SyncData, id: number, note: string | null) => void;
+  onCancel?: () => void;
+}) {
+  const [firstName, setFirstName] = useState(youth?.firstName ?? '');
+  const [lastName, setLastName] = useState(youth?.lastName ?? '');
+  const [email, setEmail] = useState(youth?.email ?? '');
+  const [phone, setPhone] = useState(youth?.phone ?? '');
+  const [parentEmail, setParentEmail] = useState(youth?.parentEmail ?? '');
+  const [parentPhone, setParentPhone] = useState(youth?.parentPhone ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    if (!firstName.trim()) {
+      setError('Enter a first name.');
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    const fields = { firstName, lastName, email, phone, parentEmail, parentPhone };
+    try {
+      let id: number;
+      let res;
+      if (youth) {
+        id = youth.id;
+        res = await api.save({ users: [{ id, type: 'youth', ...fields, updatedAt: Date.now() }] });
+        const rejected = res.rejected.find((r) => r.id === id);
+        if (rejected) {
+          setError(rejected.reason);
+          return;
+        }
+      } else {
+        id = (await api.addYouth(fields)).user.id;
+        res = await api.load();
+      }
+      const newParentEmail = parentEmail.trim().toLowerCase();
+      const emailed = newParentEmail && newParentEmail !== (youth?.parentEmail ?? '');
+      onSaved(res.changes, id, emailed ? `We emailed ${newParentEmail} an invite to follow ${firstName.trim()}.` : null);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View>
+      <Message text={error} />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
+        <Field label="First name" value={firstName} onChangeText={setFirstName} />
+        <Field label="Last name" value={lastName} onChangeText={setLastName} />
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
+        <Field label="Player's email (optional)" value={email} onChangeText={setEmail} autoCapitalize="none" inputMode="email" />
+        <Field label="Player's phone (optional)" value={phone} onChangeText={setPhone} inputMode="tel" />
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
+        <Field
+          label="Parent's email (optional)"
+          value={parentEmail}
+          onChangeText={setParentEmail}
+          autoCapitalize="none"
+          inputMode="email"
+          hint="We'll email them an invite to follow this player."
+        />
+        <Field
+          label="Parent's phone (optional)"
+          value={parentPhone}
+          onChangeText={setParentPhone}
+          inputMode="tel"
+          hint="You can text them an invite after saving."
+        />
+      </View>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <Button label={youth ? 'Save changes' : 'Add player'} onPress={save} busy={busy} />
+        {onCancel && <Button label="Cancel" kind="secondary" onPress={onCancel} />}
+      </View>
+    </View>
+  );
+}
+
+export function ManageYouth({
+  youth,
+  link,
+  onChanged,
+}: {
+  youth: ApiUser;
+  link: ApiLink;
+  onChanged: (data: SyncData, note?: string | null) => void;
+}) {
+  const { t } = useTheme();
+  const kid = youth.firstName || 'this player';
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState<{ phone: string; message: string } | null>(null);
+  const [loginUrl, setLoginUrl] = useState<string | null>(null);
+  const [note, setNote] = useState<{ text: string; kind: 'error' | 'success' } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const run = async (key: string, action: () => Promise<void>) => {
+    setNote(null);
+    setBusy(key);
+    try {
+      await action();
+    } catch (e) {
+      setNote({ text: errorText(e), kind: 'error' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const emailInvite = () =>
+    run('email', async () => {
+      const res = await api.inviteParent(youth.id, 'email');
+      setNote({ text: res.detail ?? 'Invite sent.', kind: 'success' });
+    });
+
+  const textInvite = () =>
+    run('phone', async () => {
+      const res = await api.inviteParent(youth.id, 'phone');
+      setText({ phone: res.phone!, message: res.message! });
+    });
+
+  const makeLoginLink = () =>
+    run('login', async () => {
+      setLoginUrl((await api.loginLink(youth.id)).url);
+    });
+
+  const remove = () => {
+    if (typeof window !== 'undefined' && !window.confirm(`Remove ${fullName(youth)} from your players? Their stats are kept.`)) return;
+    run('remove', async () => {
+      const res = await api.save({ links: [{ id: link.id, deleted: true, updatedAt: Date.now() }] });
+      onChanged(res.changes);
+    });
+  };
+
+  const copied = (ok: boolean) => setNote(ok ? { text: 'Copied.', kind: 'success' } : { text: "Couldn't copy. Select the text and copy it instead.", kind: 'error' });
+
+  const sectionTitle = { fontSize: 16, fontWeight: '700' as const, color: t.heading, marginTop: 20, marginBottom: 6 };
+  const body = { color: t.mutedStrong, marginBottom: 10, lineHeight: 20 };
+  const quote = { backgroundColor: t.background, color: t.text, padding: 12, borderRadius: 8, marginBottom: 10, lineHeight: 20 };
+
+  return (
+    <Card>
+      {note && <Message text={note.text} kind={note.kind} />}
+
+      <Text style={[sectionTitle, { marginTop: 0 }]}>Profile</Text>
+      {editing ? (
+        <YouthForm
+          youth={youth}
+          onCancel={() => setEditing(false)}
+          onSaved={(data, _id, saveNote) => {
+            setEditing(false);
+            onChanged(data, saveNote);
+          }}
+        />
+      ) : (
+        <>
+          <Text style={body}>
+            {[youth.email, youth.phone].filter(Boolean).join(' · ') || 'No email or phone.'}
+            {'\n'}Parent: {[youth.parentEmail, youth.parentPhone].filter(Boolean).join(' · ') || 'none added'}
+          </Text>
+          {youth.claimed ? (
+            <Text style={body}>{kid} has set up their own account, so only they can change their profile.</Text>
+          ) : (
+            <Button label="Edit" kind="secondary" onPress={() => setEditing(true)} />
+          )}
+        </>
+      )}
+
+      <Text style={sectionTitle}>Invite a parent</Text>
+      {!youth.parentEmail && !youth.parentPhone ? (
+        <Text style={body}>Add a parent's email or phone to invite them to follow {kid}.</Text>
+      ) : (
+        <>
+          <Text style={body}>Once they accept, they can see {kid}'s stats and manage their account.</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            {youth.parentEmail && <Button label="Email the invite again" kind="secondary" onPress={emailInvite} busy={busy === 'email'} />}
+            {youth.parentPhone && <Button label="Text an invite" kind="secondary" onPress={textInvite} busy={busy === 'phone'} />}
+          </View>
+          {text && (
+            <>
+              <Text style={body}>Send this to {text.phone} from your phone:</Text>
+              <Text selectable style={quote}>
+                {text.message}
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <Button label="Copy message" onPress={() => copy(text.message).then(copied)} />
+                <Button
+                  label="Open in Messages"
+                  kind="secondary"
+                  onPress={() => Linking.openURL(`sms:${text.phone}?&body=${encodeURIComponent(text.message)}`)}
+                />
+              </View>
+            </>
+          )}
+        </>
+      )}
+
+      {link.role === 'parent' && (
+        <>
+          <Text style={sectionTitle}>Log {kid} in on their device</Text>
+          <Text style={body}>
+            Make a one-time link and send it to {kid}. It logs them in to the app, works once, and expires in 7 days.
+          </Text>
+          <Button label="Make a login link" kind="secondary" onPress={makeLoginLink} busy={busy === 'login'} />
+          {loginUrl && (
+            <>
+              <Text selectable style={[quote, { marginTop: 10 }]}>
+                {loginUrl}
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <Button label="Copy link" onPress={() => copy(loginUrl).then(copied)} />
+                {youth.email && (
+                  <Button
+                    label={`Email to ${kid}`}
+                    kind="secondary"
+                    onPress={() =>
+                      Linking.openURL(
+                        `mailto:${youth.email}?subject=${encodeURIComponent('Your Shot Tracker login')}&body=${encodeURIComponent(
+                          `Open this link on your phone to log in to Shot Tracker:\n${loginUrl}`,
+                        )}`,
+                      )
+                    }
+                  />
+                )}
+              </View>
+            </>
+          )}
+        </>
+      )}
+
+      <Text style={sectionTitle}>Remove</Text>
+      <Text style={body}>Stop seeing {kid} in your players. Their stats stay on their account.</Text>
+      <Button label="Remove from my players" kind="danger" onPress={remove} busy={busy === 'remove'} />
+    </Card>
+  );
+}
