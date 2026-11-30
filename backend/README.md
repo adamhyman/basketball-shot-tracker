@@ -27,7 +27,7 @@ Locally nothing changes: with no `DATABASE_URL` it uses SQLite, and with no `RES
 
 ## Apps
 
-- `accounts`: `User` (Player, Coach, Youth, or Parent), `Link` (a coach or parent who can see and record for another user), login, email verification, and claiming accounts.
+- `accounts`: `User` (Player, Coach, Youth, or Parent), `Link` (a coach or parent who can see and record for another user), login, email verification, claiming accounts, login links, and parent invites.
 - `tracker`: shots, free throws, rebounds, practice locations, and practice sessions.
 - `sync`: the change counter and `POST /api/sync/`.
 
@@ -47,11 +47,24 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/claim/finish/` | `email, code, password` | Sets the password, returns `{token, user}` |
 | `POST /api/auth/login-links/` | `userId` | A parent makes a one-time login link for their Youth. Returns `{url, expiresAt}` |
 | `POST /api/auth/login-links/use/` | `token` | Logs in with a login link's token. Returns `{token, user}` |
+| `POST /api/auth/parent-invites/` | `youthId, via` (`email` or `phone`) | A youth's coach or parent invites the youth's parent. Email is sent by the server; phone returns `{phone, message, url, expiresAt}` for the app to text |
+| `POST /api/auth/parent-invites/info/` | `token` | No login needed. Returns `{youth, invitedBy, email, phone, hasAccount}` so the app can offer sign up or log in |
+| `POST /api/auth/parent-invites/accept/` | `token` | Links the logged-in user to the youth as a parent |
 | `POST /api/sync/` | `cursor, changes` | See `sync/views.py` |
 
 ## Youth accounts and login links
 
-A parent adds a Youth (first and last name, email, phone) by syncing a `users` record with `type: "youth"` and a `links` record with `role: "parent"`. To get the child onto their own device, the parent makes a login link and shares it by email or iMessage.
+Only a coach or parent can add a Youth; nobody can register as one. A coach or parent adds a Youth (first and last name, email, phone, and optionally `parentEmail` and `parentPhone`) by syncing a `users` record with `type: "youth"`. The server links the Youth to whoever added them, with the role matching their account type (coach or parent). A phone can send its own `links` record for the pair in the same sync instead, and then that one is used.
+
+To get the child onto their own device, the parent makes a login link and shares it by email or iMessage.
+
+## Parent invites
+
+When a coach or parent sets a Youth's `parentEmail`, the server emails that address an invite to link their account to the Youth. The email asks them to sign up, or to connect their account if they already have one. There's no texting service, so for `parentPhone` the app calls `parent-invites/` with `via: "phone"` and texts the returned `message` from the user's own phone. Only the Youth's coaches and parents set these fields; the Youth's own edits leave them unchanged.
+
+The invite link opens `/invite/<token>/`, a page whose button opens the app at `APP_INVITE_URL?token=<token>` (default `shottracker://invite`). The app calls `parent-invites/info/` to show who invited them, has the parent sign up or log in, then calls `parent-invites/accept/`, which links them to the Youth with the role `parent`. A parent linked this way can see and record for the Youth and make login links for them.
+
+An invite works once, expires after 30 days, and stops working if the Youth's parent email or phone changes. Sending a new one to the same address replaces the old one. The Youth and the person who sent the invite can't accept it.
 
 The link opens `/login/<token>/`, a page whose button opens the app at `APP_LOGIN_URL?token=<token>`. The app then calls `login-links/use/`. Opening the page doesn't use up the link, because message apps open links to show previews. A link works once, expires after 7 days, and making a new one stops the old one from working.
 

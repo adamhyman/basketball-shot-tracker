@@ -6,7 +6,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Link, LoginLink, User
+from .models import Link, LoginLink, ParentInvite, User
 
 PASSWORD = 'free-throw-line-15'
 
@@ -230,3 +230,189 @@ class LoginLinkTests(TestCase):
         self.assertEqual(self.make_link(client).status_code, 403)
         User.objects.filter(pk='kid1').update(type='player')
         self.assertEqual(self.make_link().status_code, 403)
+
+
+@override_settings(APP_INVITE_URL='shottracker://invite')
+class YouthAndParentInviteTests(TestCase):
+    def setUp(self):
+        self.coach = User.objects.create_user('coach@example.com', PASSWORD, type='coach', first_name='Pat', last_name='Coach')
+
+    def client_for(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client
+
+    def sync(self, user, users=(), links=()):
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.client_for(user).post(
+                '/api/sync/', {'cursor': 0, 'changes': {'users': list(users), 'links': list(links)}}, format='json'
+            )
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data
+
+    def youth(self, id='kid1', updated_at=T, **fields):
+        return {'id': id, 'firstName': 'Kid', 'lastName': 'Lee', 'type': 'youth', 'updatedAt': updated_at} | fields
+
+    def invite_token(self):
+        return re.search(r'/invite/([^/\s]+)/', mail.outbox[-1].body).group(1)
+
+    def accept(self, user, token):
+        return self.client_for(user).post('/api/auth/parent-invites/accept/', {'token': token}, format='json')
+
+    def test_youth_cant_register_themselves(self):
+        res = APIClient().post('/api/auth/register/', {
+            'firstName': 'Kid', 'type': 'youth', 'email': 'kid@example.com', 'password': PASSWORD,
+        }, format='json')
+        self.assertEqual(res.status_code, 400)
+
+    def test_only_coaches_and_parents_can_add_youth(self):
+        player = User.objects.create_user('player@example.com', PASSWORD, type='player')
+        res = self.sync(player, [self.youth()])
+        self.assertEqual(res['rejected'][0]['reason'], 'Only coaches and parents can add youth players.')
+        self.assertFalse(User.objects.filter(pk='kid1').exists())
+        # Nor turn someone they added into a youth.
+        self.sync(player, [self.youth(type='player')])
+        res = self.sync(player, [self.youth(updated_at=T + 1)])
+        self.assertEqual(len(res['rejected']), 1)
+        self.assertEqual(User.objects.get(pk='kid1').type, 'player')
+
+    def test_new_youth_is_linked_to_whoever_added_them(self):
+        res = self.sync(self.coach, [self.youth()])
+        self.assertEqual(res['rejected'], [])
+        link = Link.objects.get(member_id='kid1')
+        self.assertEqual((link.manager, link.role, link.deleted), (self.coach, 'coach', False))
+        self.assertEqual([l['id'] for l in res['changes']['links']], [link.id])
+
+        parent = User.objects.create_user('parent@example.com', PASSWORD, type='parent')
+        self.sync(parent, [self.youth('kid2')])
+        self.assertEqual(Link.objects.get(member_id='kid2').role, 'parent')
+
+    def test_link_sent_by_the_phone_is_used_instead(self):
+        res = self.sync(self.coach, [self.youth()], [
+            {'id': 'link1', 'managerId': self.coach.pk, 'memberId': 'kid1', 'role': 'coach', 'updatedAt': T},
+        ])
+        self.assertEqual(res['rejected'], [])
+        self.assertEqual(list(Link.objects.values_list('id', flat=True)), ['link1'])
+
+    def test_parent_email_invites_a_new_parent_to_sign_up_and_link(self):
+        self.sync(self.coach, [self.youth(parentEmail='Mom@Example.com', parentPhone='555-222-3333')])
+        kid = User.objects.get(pk='kid1')
+        self.assertEqual((kid.parent_email, kid.parent_phone), ('mom@example.com', '+15552223333'))
+        self.assertEqual(mail.outbox[-1].to, ['mom@example.com'])
+        self.assertIn('Sign up', mail.outbox[-1].body)
+        self.assertIn('Pat Coach added Kid', mail.outbox[-1].subject)
+        token = self.invite_token()
+
+        info = APIClient().post('/api/auth/parent-invites/info/', {'token': token}, format='json')
+        self.assertEqual(info.status_code, 200)
+        self.assertEqual(info.data['youth']['firstName'], 'Kid')
+        self.assertEqual(info.data['invitedBy']['lastName'], 'Coach')
+        self.assertFalse(info.data['hasAccount'])
+        self.assertNotIn('email', info.data['youth'])
+
+        # The parent signs up in the app, then accepts.
+        res = APIClient().post('/api/auth/register/', {
+            'firstName': 'Mom', 'type': 'parent', 'email': 'mom@example.com', 'password': PASSWORD,
+        }, format='json')
+        mom = User.objects.get(pk=res.data['user']['id'])
+        res = self.accept(mom, token)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['youth']['id'], 'kid1')
+        link = Link.objects.get(manager=mom, member=kid)
+        self.assertEqual(link.role, 'parent')
+
+        # Now the parent sees the youth, and can send them a login link.
+        users = self.sync(mom)['changes']['users']
+        self.assertIn('kid1', {u['id'] for u in users})
+        res = self.client_for(mom).post('/api/auth/login-links/', {'userId': 'kid1'}, format='json')
+        self.assertEqual(res.status_code, 201)
+
+        # The invite works once.
+        self.assertEqual(self.accept(mom, token).status_code, 400)
+
+    def test_existing_parent_account_is_asked_to_connect(self):
+        dad = User.objects.create_user('dad@example.com', PASSWORD, type='parent')
+        self.sync(self.coach, [self.youth(parentEmail='dad@example.com')])
+        self.assertIn('connect your Shot Tracker account', mail.outbox[-1].body)
+        token = self.invite_token()
+        info = APIClient().post('/api/auth/parent-invites/info/', {'token': token}, format='json')
+        self.assertTrue(info.data['hasAccount'])
+        self.assertEqual(self.accept(dad, token).status_code, 200)
+        self.assertTrue(Link.objects.filter(manager=dad, member_id='kid1', role='parent', deleted=False).exists())
+
+    def test_inviter_and_youth_cant_accept(self):
+        self.sync(self.coach, [self.youth(parentEmail='mom@example.com')])
+        token = self.invite_token()
+        self.assertEqual(self.accept(self.coach, token).status_code, 403)
+        self.assertEqual(self.accept(User.objects.get(pk='kid1'), token).status_code, 403)
+        self.assertEqual(APIClient().post('/api/auth/parent-invites/accept/', {'token': token}).status_code, 401)
+
+    def test_changing_the_parent_email_cancels_the_old_invite(self):
+        self.sync(self.coach, [self.youth(parentEmail='old@example.com')])
+        old = self.invite_token()
+        self.sync(self.coach, [self.youth(parentEmail='new@example.com', updated_at=T + 1)])
+        self.assertEqual(mail.outbox[-1].to, ['new@example.com'])
+        new = self.invite_token()
+        parent = User.objects.create_user('p@example.com', PASSWORD, type='parent')
+        self.assertEqual(self.accept(parent, old).status_code, 400)
+        self.assertEqual(self.accept(parent, new).status_code, 200)
+
+    def test_unchanged_parent_email_doesnt_send_again(self):
+        self.sync(self.coach, [self.youth(parentEmail='mom@example.com')])
+        self.sync(self.coach, [self.youth(parentEmail='mom@example.com', lastName='Li', updated_at=T + 1)])
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_bad_parent_phone_is_rejected(self):
+        res = self.sync(self.coach, [self.youth(parentPhone='12')])
+        self.assertTrue(res['rejected'][0]['reason'].startswith('Parent: '))
+
+    def test_youth_cant_change_their_parent_contact(self):
+        self.sync(self.coach, [self.youth(parentEmail='mom@example.com')])
+        kid = User.objects.get(pk='kid1')
+        self.sync(kid, [self.youth(parentEmail='someone@example.com', updated_at=T + 1)])
+        kid.refresh_from_db()
+        self.assertEqual(kid.parent_email, 'mom@example.com')
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_phone_invite_comes_back_as_a_text_to_send(self):
+        self.sync(self.coach, [self.youth(parentPhone='555-222-3333')])
+        self.assertEqual(len(mail.outbox), 0)
+        res = self.client_for(self.coach).post(
+            '/api/auth/parent-invites/', {'youthId': 'kid1', 'via': 'phone'}, format='json'
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.data['phone'], '+15552223333')
+        self.assertIn(res.data['url'], res.data['message'])
+        token = re.search(r'/invite/([^/]+)/$', res.data['url']).group(1)
+
+        page = self.client.get(f'/invite/{token}/')
+        self.assertContains(page, f'shottracker://invite?token={token}')
+
+        parent = User.objects.create_user('p@example.com', PASSWORD, type='parent', phone='+15552223333')
+        self.assertEqual(self.accept(parent, token).status_code, 200)
+
+    def test_resending_an_email_invite(self):
+        self.sync(self.coach, [self.youth(parentEmail='mom@example.com')])
+        client = self.client_for(self.coach)
+        body = {'youthId': 'kid1', 'via': 'email'}
+        self.assertEqual(client.post('/api/auth/parent-invites/', body, format='json').status_code, 429)
+        ParentInvite.objects.update(created_at=timezone.now() - timedelta(minutes=2))
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(client.post('/api/auth/parent-invites/', body, format='json').status_code, 201)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual(ParentInvite.objects.count(), 1)
+
+    def test_only_the_youths_managers_can_send_invites(self):
+        self.sync(self.coach, [self.youth(parentEmail='mom@example.com')])
+        stranger = User.objects.create_user('s@example.com', PASSWORD, type='coach')
+        res = self.client_for(stranger).post('/api/auth/parent-invites/', {'youthId': 'kid1', 'via': 'email'}, format='json')
+        self.assertEqual(res.status_code, 403)
+
+    def test_expired_or_wrong_invite_fails(self):
+        self.sync(self.coach, [self.youth(parentEmail='mom@example.com')])
+        token = self.invite_token()
+        parent = User.objects.create_user('p@example.com', PASSWORD, type='parent')
+        for bad in ['nope', '', None, 'x' * 500]:
+            self.assertEqual(self.accept(parent, bad).status_code, 400, bad)
+        ParentInvite.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.accept(parent, token).status_code, 400)

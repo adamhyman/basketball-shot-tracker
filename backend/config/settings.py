@@ -168,6 +168,8 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 # Where a login link's page sends the child. A dev build uses the app's scheme; in Expo Go set it to
 # the exp:// address Expo prints, plus /--/login (e.g. exp://192.168.1.20:8081/--/login).
 APP_LOGIN_URL = os.environ.get('APP_LOGIN_URL', 'shottracker://login')
+# Where a parent invite's page sends the parent. In Expo Go, the exp:// address plus /--/invite.
+APP_INVITE_URL = os.environ.get('APP_INVITE_URL', 'shottracker://invite')
 
 # Must be an address on a domain verified in Resend, e.g. 'Shot Tracker <no-reply@yourdomain.com>'.
 DEFAULT_FROM_EMAIL = os.environ.get('EMAIL_FROM', 'Shot Tracker <no-reply@shottracker.local>')

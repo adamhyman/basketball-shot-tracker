@@ -19,10 +19,12 @@ from datetime import UTC, datetime
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Q
+from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from accounts.models import Link, User, normalize_email, normalize_phone
+from accounts.invites import email_invite
+from accounts.models import Link, User, new_id, normalize_email, normalize_phone
 from tracker.models import FreeThrow, PracticeLocation, PracticeSession, Rebound, ReboundKind, Result, Shot
 
 from .models import current_version, next_version
@@ -78,8 +80,11 @@ def choice(rec, field, choices, required=True):
 
 
 class Context:
-    def __init__(self, user):
+    def __init__(self, user, request=None):
         self.user = user
+        self.request = request
+        # Youth added in this sync. Each gets a link to the user unless the phone sent one.
+        self.new_youth = []
         # Users whose data this user can see and record: themselves plus the users they manage.
         self.players = {user.pk} | set(
             Link.objects.filter(manager=user, deleted=False).values_list('member_id', flat=True)
@@ -110,6 +115,9 @@ class Entity:
 
     def after_save(self, obj, ctx):
         pass
+
+    def finish(self, ctx):
+        """Runs after all of this sync's records of this kind are saved."""
 
     def for_players(self, ids):
         """Everything about these players, for when they become visible to the user."""
@@ -164,6 +172,7 @@ class Users(Entity):
             raise Reject('Users can\'t be deleted by syncing. Delete the link instead.')
         updated_at = to_time(rec.get('updatedAt'), 'updatedAt')
         obj = User.objects.filter(pk=record_id).first()
+        is_new = obj is None
         if obj is None:
             # Someone this user is adding, e.g. a coach adding a player. They can claim the account later.
             obj = User(id=record_id, created_by=ctx.user)
@@ -174,7 +183,14 @@ class Users(Entity):
             return False
         obj.first_name = text(rec, 'firstName', 150, required=False)
         obj.last_name = text(rec, 'lastName', 150, required=False)
-        obj.type = choice(rec, 'type', User.Type.values)
+        user_type = choice(rec, 'type', User.Type.values)
+        if (
+            user_type == User.Type.YOUTH
+            and (is_new or obj.type != User.Type.YOUTH)
+            and ctx.user.type not in (User.Type.COACH, User.Type.PARENT)
+        ):
+            raise Reject('Only coaches and parents can add youth players.')
+        obj.type = user_type
         try:
             email = normalize_email(rec.get('email'))
             phone = normalize_phone(rec.get('phone'))
@@ -184,11 +200,28 @@ class Users(Entity):
             obj.email, obj.email_verified = email, False
         if phone != obj.phone:
             obj.phone, obj.phone_verified = phone, False
+        invite_parent = False
+        if obj.type != User.Type.YOUTH:
+            obj.parent_email = obj.parent_phone = None
+        elif obj.pk != ctx.user.pk:
+            # Only the youth's coach or parent sets these; a youth's own edits leave them alone.
+            try:
+                parent_email = normalize_email(rec.get('parentEmail'))
+                parent_phone = normalize_phone(rec.get('parentPhone'))
+            except ValidationError as e:
+                raise Reject(f'Parent: {e.messages[0]}')
+            invite_parent = bool(parent_email) and parent_email != obj.parent_email
+            obj.parent_email, obj.parent_phone = parent_email, parent_phone
         obj.updated_at = updated_at
         try:
             obj.save()
         except IntegrityError:
             raise Reject('That email or phone number belongs to another account.')
+        if is_new and obj.type == User.Type.YOUTH:
+            ctx.new_youth.append(obj.pk)
+            ctx.players.add(obj.pk)
+        if invite_parent and ctx.request is not None:
+            email_invite(ctx.request, obj, ctx.user)
         return True
 
     def changed(self, ctx, cursor, new_cursor):
@@ -232,6 +265,15 @@ class Links(Entity):
             ctx.players.discard(obj.member_id)
         else:
             ctx.players.add(obj.member_id)
+
+    def finish(self, ctx):
+        # A youth is always linked to the coach or parent who added them.
+        for youth_id in ctx.new_youth:
+            if not Link.objects.filter(manager=ctx.user, member_id=youth_id, deleted=False).exists():
+                Link.objects.create(
+                    id=new_id(), manager=ctx.user, member_id=youth_id, role=ctx.user.type,
+                    updated_at=timezone.now(), version=ctx.version,
+                )
 
     def to_json(self, obj):
         return {
@@ -405,7 +447,7 @@ def sync(request):
         return Response({'error': 'Send {"cursor": number, "changes": {...}}.'}, status=400)
 
     with transaction.atomic():
-        ctx = Context(request.user)
+        ctx = Context(request.user, request)
         if any(changes.get(key) for key in ENTITIES):
             ctx.version = next_version()
         rejected = []
@@ -426,6 +468,7 @@ def sync(request):
                     rejected.append({'type': key, 'id': rec.get('id') if isinstance(rec, dict) else None, 'reason': str(e)})
                 except IntegrityError:
                     rejected.append({'type': key, 'id': rec.get('id'), 'reason': 'Conflicts with another record.'})
+            entity.finish(ctx)
 
         new_cursor = current_version()
         # Players linked since the cursor: send their whole history, not just recent changes.

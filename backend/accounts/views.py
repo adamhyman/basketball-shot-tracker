@@ -14,6 +14,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from .backends import find_user
+from . import invites
 from .codes import send_code, use_code
 from .login_links import create_link, use_link
 from .models import Link, User, VerificationCode, normalize_email, normalize_phone
@@ -39,8 +40,10 @@ def register(request):
         return error(e.messages[0])
     if not email and not phone:
         return error('Enter an email or phone number.')
+    if data.get('type') == User.Type.YOUTH:
+        return error('Youth accounts are added by a coach or parent.')
     if data.get('type') not in User.Type.values:
-        return error('Choose Player, Coach, Youth, or Parent.')
+        return error('Choose Player, Coach, or Parent.')
     existing = (email and User.objects.filter(email=email).first()) or (
         phone and User.objects.filter(phone=phone).first()
     )
@@ -183,3 +186,78 @@ def login_link_use(request):
     if user is None:
         return error('This login link is wrong, already used, or expired. Ask your parent for a new one.')
     return logged_in(user)
+
+
+def managed_youth(user, youth_id):
+    """The youth with this id if the user manages them as a coach or parent, else None."""
+    return User.objects.filter(
+        pk=youth_id, type=User.Type.YOUTH, manager_links__manager=user, manager_links__deleted=False
+    ).first()
+
+
+@api_view(['POST'])
+def parent_invite_create(request):
+    """Invites a youth's parent again, or for the first time by phone.
+    Email invites are sent by the server. Phone invites come back as a message for the app to text."""
+    youth = managed_youth(request.user, request.data.get('youthId'))
+    if youth is None:
+        return error('You can only invite parents of youth players you manage.', status.HTTP_403_FORBIDDEN)
+    via = request.data.get('via')
+    if via == 'email':
+        if not youth.parent_email:
+            return error("Add the parent's email first.")
+        if not invites.email_invite(request, youth, request.user):
+            return error('An invite was sent less than a minute ago.', status.HTTP_429_TOO_MANY_REQUESTS)
+        return Response({'detail': f'Invite sent to {youth.parent_email}.'}, status=status.HTTP_201_CREATED)
+    if via == 'phone':
+        if not youth.parent_phone:
+            return error("Add the parent's phone number first.")
+        created = invites.create_invite(youth, request.user, phone=youth.parent_phone)
+        if created is None:
+            return error('An invite was made less than a minute ago.', status.HTTP_429_TOO_MANY_REQUESTS)
+        token, expires_at = created
+        url = invites.invite_url(request, token)
+        _, message = invites.invite_message(youth, request.user, url, invites.has_account(phone=youth.parent_phone))
+        return Response(
+            {'phone': youth.parent_phone, 'message': message, 'url': url,
+             'expiresAt': round(expires_at.timestamp() * 1000)},
+            status=status.HTTP_201_CREATED,
+        )
+    return error('via must be email or phone.')
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def parent_invite_info(request):
+    """What the app shows before the parent accepts, and whether to offer sign up or log in."""
+    invite = invites.find_invite(request.data.get('token'))
+    if invite is None:
+        return error('This invite is wrong, expired, or no longer valid. Ask for a new one.')
+    return Response({
+        'youth': invite.youth.to_json(full=False),
+        'invitedBy': invite.invited_by.to_json(full=False),
+        'email': invite.email,
+        'phone': invite.phone,
+        'hasAccount': invites.has_account(email=invite.email, phone=invite.phone),
+    })
+
+
+@api_view(['POST'])
+def parent_invite_accept(request):
+    """Links the logged-in user to the invite's youth as a parent."""
+    user = request.user
+    with transaction.atomic():
+        invite = invites.find_invite(request.data.get('token'))
+        if invite is None:
+            return error('This invite is wrong, expired, or no longer valid. Ask for a new one.')
+        if user.type == User.Type.YOUTH or user.pk in (invite.youth_id, invite.invited_by_id):
+            return error("This invite is for the youth's parent.", status.HTTP_403_FORBIDDEN)
+        invites.accept(invite, user)
+    return Response({'youth': invite.youth.to_json(full=False)})
+
+
+def parent_invite_page(request, token):
+    """The page the parent opens from the email or text. Like login links, it only hands the token to
+    the app, since message apps open links themselves to show previews."""
+    app_url = f'{settings.APP_INVITE_URL}?{urlencode({"token": token})}'
+    return render(request, 'accounts/parent_invite.html', {'app_url': app_url})

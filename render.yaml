@@ -33,6 +33,9 @@ services:
         sync: false
       - key: APP_LOGIN_URL
         value: shottracker://login
+      # Where parent invite pages send the parent.
+      - key: APP_INVITE_URL
+        value: shottracker://invite
 
 databases:
   - name: shot-tracker-db

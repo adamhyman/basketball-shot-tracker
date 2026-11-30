@@ -13,4 +13,7 @@ urlpatterns = [
     path('verify-email/confirm/', views.verify_email_confirm),
     path('login-links/', views.login_link_create),
     path('login-links/use/', views.login_link_use),
+    path('parent-invites/', views.parent_invite_create),
+    path('parent-invites/info/', views.parent_invite_info),
+    path('parent-invites/accept/', views.parent_invite_accept),
 ]

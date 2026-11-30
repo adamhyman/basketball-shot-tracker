@@ -74,6 +74,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     type = models.CharField(max_length=10, choices=Type.choices, default=Type.PLAYER)
     email_verified = models.BooleanField(default=False)
     phone_verified = models.BooleanField(default=False)
+    # Youth only: their parent's contact, entered by the coach or parent who manages them.
+    # Setting either one invites that parent to link their own account to the youth.
+    parent_email = models.EmailField(null=True, blank=True)
+    parent_phone = models.CharField(max_length=16, null=True, blank=True)
     created_by = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
@@ -121,6 +125,10 @@ class User(AbstractBaseUser, PermissionsMixin):
                 'emailVerified': self.email_verified,
                 'phoneVerified': self.phone_verified,
                 'claimed': self.claimed,
+            }
+            if self.type == User.Type.YOUTH:
+                data |= {'parentEmail': self.parent_email, 'parentPhone': self.parent_phone}
+            data |= {
                 'updatedAt': round(self.updated_at.timestamp() * 1000),
             }
         return data
@@ -175,3 +183,20 @@ class LoginLink(models.Model):
 
     def __str__(self):
         return f'Login link for {self.user}'
+
+
+class ParentInvite(models.Model):
+    """An invite for a youth's parent to link their own account to the youth. It goes to the parent
+    email or phone that the youth's coach or parent entered. Only a hash of the token is stored."""
+
+    youth = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
+    invited_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
+    # Exactly one is set: where the invite went. It only works while the youth still lists that address.
+    email = models.EmailField(null=True, blank=True)
+    phone = models.CharField(max_length=16, null=True, blank=True)
+    token_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+
+    def __str__(self):
+        return f'Invite to {self.email or self.phone} for {self.youth}'

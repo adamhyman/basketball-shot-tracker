@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 
-from .models import Link, User
+from .models import Link, ParentInvite, User
 
 
 class UserAddForm(UserCreationForm):
@@ -29,6 +29,7 @@ class UserAdmin(BaseUserAdmin):
     fieldsets = [
         (None, {'fields': ['id', 'first_name', 'last_name', 'type', 'password']}),
         ('Contact', {'fields': ['email', 'email_verified', 'phone', 'phone_verified']}),
+        ('Parent (youth only)', {'fields': ['parent_email', 'parent_phone']}),
         ('Permissions', {'fields': ['is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions']}),
         ('History', {'fields': ['created_by', 'date_joined', 'last_login', 'updated_at', 'version']}),
     ]
@@ -45,3 +46,9 @@ class UserAdmin(BaseUserAdmin):
 class LinkAdmin(admin.ModelAdmin):
     list_display = ['manager', 'member', 'role', 'deleted']
     list_filter = ['role', 'deleted']
+
+
+@admin.register(ParentInvite)
+class ParentInviteAdmin(admin.ModelAdmin):
+    list_display = ['youth', 'email', 'phone', 'invited_by', 'created_at', 'expires_at']
+    readonly_fields = ['token_hash']
