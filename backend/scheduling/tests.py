@@ -5,7 +5,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 
-from .holidays import HOLIDAYS, days_off, easter, holiday_dates, rosh_hashana
+from .holidays import HOLIDAYS, days_off, easter, holiday_dates, orthodox_easter, rosh_hashana
 
 
 class HolidayDateTests(SimpleTestCase):
@@ -14,6 +14,15 @@ class HolidayDateTests(SimpleTestCase):
         for year, (month, day) in known.items():
             self.assertEqual(easter(year), date(year, month, day), year)
 
+    def test_holidays_around_easter(self):
+        self.assertEqual(holiday_dates('good_friday', 2026), [date(2026, 4, 3)])
+        self.assertEqual(holiday_dates('pentecost', 2026), [date(2026, 5, 24)])
+        self.assertEqual(holiday_dates('pentecost', 2025), [date(2025, 6, 8)])
+        known = {2023: (4, 16), 2024: (5, 5), 2025: (4, 20), 2026: (4, 12), 2027: (5, 2), 2028: (4, 16), 2029: (4, 8)}
+        for year, (month, day) in known.items():
+            self.assertEqual(orthodox_easter(year), date(year, month, day), year)
+        self.assertEqual(holiday_dates('orthodox_good_friday', 2024), [date(2024, 5, 3)])
+
     def test_rosh_hashana_and_yom_kippur(self):
         known = {2019: (9, 30), 2023: (9, 16), 2024: (10, 3), 2025: (9, 23), 2026: (9, 12), 2027: (10, 2)}
         for year, (month, day) in known.items():
@@ -21,6 +30,23 @@ class HolidayDateTests(SimpleTestCase):
         self.assertEqual(holiday_dates('rosh_hashana', 2026), [date(2026, 9, 12), date(2026, 9, 13)])
         self.assertEqual(holiday_dates('yom_kippur', 2026), [date(2026, 9, 21)])
         self.assertEqual(holiday_dates('yom_kippur', 2024), [date(2024, 10, 12)])
+
+    def test_passover_shavuot_and_sukkot(self):
+        d = lambda *days: [date.fromisoformat(x) for x in days]
+        self.assertEqual(holiday_dates('passover', 2025), d('2025-04-13', '2025-04-14', '2025-04-19', '2025-04-20'))
+        self.assertEqual(holiday_dates('passover_chol_hamoed', 2025), d('2025-04-15', '2025-04-16', '2025-04-17', '2025-04-18'))
+        self.assertEqual(holiday_dates('passover', 2024)[0], date(2024, 4, 23))
+        # Purim is in Adar II in a leap year, like 2024.
+        self.assertEqual(holiday_dates('purim', 2024), [date(2024, 3, 24)])
+        self.assertEqual(holiday_dates('purim', 2025), [date(2025, 3, 14)])
+        self.assertEqual(holiday_dates('purim', 2026), [date(2026, 3, 3)])
+        self.assertEqual(holiday_dates('purim', 2027), [date(2027, 3, 23)])
+        self.assertEqual(holiday_dates('passover', 2026)[0], date(2026, 4, 2))
+        self.assertEqual(holiday_dates('shavuot', 2024), d('2024-06-12', '2024-06-13'))
+        self.assertEqual(holiday_dates('shavuot', 2025), d('2025-06-02', '2025-06-03'))
+        # Sukkot's Yom Tov includes Shemini Atzeret and Simchat Torah.
+        self.assertEqual(holiday_dates('sukkot', 2024), d('2024-10-17', '2024-10-18', '2024-10-24', '2024-10-25'))
+        self.assertEqual(holiday_dates('sukkot_chol_hamoed', 2024), d('2024-10-19', '2024-10-20', '2024-10-21', '2024-10-22', '2024-10-23'))
 
     def test_holidays_on_set_weekdays(self):
         self.assertEqual(holiday_dates('mothers_day', 2026), [date(2026, 5, 10)])
@@ -39,7 +65,7 @@ class HolidayDateTests(SimpleTestCase):
 
     def test_every_listed_holiday(self):
         groups = [group for _, group, _ in HOLIDAYS.values()]
-        self.assertEqual((groups.count('public'), groups.count('federal'), groups.count('other')), (6, 5, 11))
+        self.assertEqual((groups.count('public'), groups.count('federal'), groups.count('other')), (6, 5, 21))
         self.assertEqual(HOLIDAYS['presidents_day'][0], "Washington's Birthday")
         for key in ['easter', 'easter_monday', 'mothers_day', 'fathers_day', 'black_friday', 'christmas_eve', 'new_years_eve',
                     'orthodox_christmas', 'armenian_christmas', 'rosh_hashana', 'yom_kippur']:
@@ -118,7 +144,7 @@ class AvailabilityTests(TestCase):
     def test_holiday_list_has_this_years_dates(self):
         res = self.client.get('/api/availability/holidays/?year=2026')
         easter_row = next(h for h in res.data if h['key'] == 'easter')
-        self.assertEqual(easter_row, {'key': 'easter', 'name': 'Easter', 'group': 'other', 'dates': ['2026-04-05']})
+        self.assertEqual(easter_row, {'key': 'easter', 'name': 'Easter', 'group': 'other', 'dates': ['2026-04-05'], 'partOf': None})
         self.assertEqual(self.client.get('/api/availability/holidays/?year=soon').status_code, 400)
 
     def test_calendar_needs_a_start_and_a_short_range(self):
@@ -221,3 +247,35 @@ class LocationAndEventTests(TestCase):
         # New events can't use it.
         self.add_event(expect=400)
         self.assertEqual(event['locationId'], self.park)
+
+
+class CholHaMoedTests(TestCase):
+    def setUp(self):
+        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', type='coach')
+        self.client = APIClient()
+        self.client.force_authenticate(self.coach)
+        self.client.put('/api/availability/', {'weekly': {str(d): [[540, 1020]] for d in range(7)}}, format='json')
+
+    def off(self, *keys):
+        res = self.client.put('/api/availability/', {'daysOff': list(keys)}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data['daysOff']
+
+    def available(self, iso):
+        return bool(self.client.get(f'/api/availability/calendar/?start={iso}&days=1').data['days'][0]['ranges'])
+
+    def test_yom_tov_only_or_with_chol_hamoed(self):
+        self.off('passover')
+        self.assertFalse(self.available('2025-04-13'))
+        self.assertTrue(self.available('2025-04-15'))
+        self.off('passover', 'passover_chol_hamoed')
+        self.assertFalse(self.available('2025-04-15'))
+
+    def test_chol_hamoed_only_goes_with_its_festival(self):
+        self.assertEqual(self.off('passover_chol_hamoed', 'sukkot_chol_hamoed', 'sukkot'), ['sukkot', 'sukkot_chol_hamoed'])
+
+    def test_holiday_list_says_what_chol_hamoed_goes_with(self):
+        res = {h['key']: h for h in self.client.get('/api/availability/holidays/?year=2025').data}
+        self.assertEqual(res['passover_chol_hamoed']['partOf'], 'passover')
+        self.assertEqual(res['sukkot_chol_hamoed']['partOf'], 'sukkot')
+        self.assertIsNone(res['passover']['partOf'])

@@ -155,7 +155,14 @@ export type Availability = {
 
 export type CalendarDay = { date: string; ranges: Ranges; holiday: string | null; override: boolean; events: CoachEvent[] };
 
-export type HolidayOption = { key: string; name: string; group: 'public' | 'federal' | 'other'; dates: string[] };
+export type HolidayOption = {
+  key: string;
+  name: string;
+  group: 'public' | 'federal' | 'other';
+  dates: string[];
+  // The festival this goes with, like Chol HaMoed with Passover. It can only be taken off along with it.
+  partOf: string | null;
+};
 
 export type NewAccount = {
   firstName: string;

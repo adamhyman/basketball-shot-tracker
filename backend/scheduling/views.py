@@ -20,7 +20,7 @@ from .availability import (
     settings_for,
     without_location,
 )
-from .holidays import HOLIDAYS, holiday_dates
+from .holidays import HOLIDAYS, PART_OF, holiday_dates
 from .models import CoachEvent, CoachLocation, DateOverride
 
 MAX_CALENDAR_DAYS = 93
@@ -113,7 +113,8 @@ def availability_date(request, day):
 
 @api_view(['GET'])
 def holidays(request):
-    """?year=YYYY: the holidays a coach can take off, with their dates that year."""
+    """?year=YYYY: the holidays a coach can take off, with their dates that year. partOf names the festival
+    an option goes with, like Chol HaMoed with Passover."""
     try:
         year = int(request.query_params.get('year', date.today().year))
     except ValueError:
@@ -121,7 +122,13 @@ def holidays(request):
     if not 1900 <= year <= 2200:
         return error('Send a year from 1900 to 2200.')
     return Response([
-        {'key': key, 'name': name, 'group': group, 'dates': [d.isoformat() for d in holiday_dates(key, year)]}
+        {
+            'key': key,
+            'name': name,
+            'group': group,
+            'dates': [d.isoformat() for d in holiday_dates(key, year)],
+            'partOf': PART_OF.get(key),
+        }
         for key, (name, group, _) in HOLIDAYS.items()
     ])
 

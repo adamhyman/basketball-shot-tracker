@@ -38,6 +38,18 @@ def easter(year):
     return date(year, month, day)
 
 
+def orthodox_easter(year):
+    """Eastern Orthodox Easter Sunday: worked out on the Julian calendar (Meeus's algorithm), then moved to
+    the Gregorian date by the calendars' difference (13 days from 1900 to 2099)."""
+    a, b, c = year % 4, year % 7, year % 19
+    d = (19 * c + 15) % 30
+    e = (2 * a + 4 * b - d + 34) % 7
+    month = (d + e + 114) // 31
+    day = (d + e + 114) % 31 + 1
+    julian_offset = year // 100 - year // 400 - 2
+    return date(year, month, day) + timedelta(days=julian_offset)
+
+
 # The Hebrew calendar: days from its epoch to 1 Tishrei (Rosh HaShana), with the postponement rules.
 HEBREW_EPOCH = -1373428  # the day before the Hebrew epoch, as a Gregorian ordinal (date.toordinal)
 
@@ -68,6 +80,43 @@ def rosh_hashana(year):
     return date.fromordinal(HEBREW_EPOCH + _hebrew_new_year_day(year + 3761))
 
 
+def passover(year):
+    """15 Nisan, the first day of Passover. It's always 163 days before the next Rosh HaShana."""
+    return rosh_hashana(year) - timedelta(days=163)
+
+
+def purim(year):
+    """14 Adar (Adar II in a leap year), always 30 days before Passover."""
+    return passover(year) - timedelta(days=30)
+
+
+def days_from(start, *offsets):
+    return [start + timedelta(days=offset) for offset in offsets]
+
+
+# Outside Israel: two days of Yom Tov at the start of each festival and, for Passover and Sukkot, at the end,
+# with Chol HaMoed (the intermediate days) between.
+def passover_yom_tov(year):
+    return days_from(passover(year), 0, 1, 6, 7)  # 15, 16, 21, 22 Nisan
+
+
+def passover_chol_hamoed(year):
+    return days_from(passover(year), 2, 3, 4, 5)  # 17-20 Nisan
+
+
+def shavuot(year):
+    return days_from(passover(year), 50, 51)  # 6, 7 Sivan
+
+
+def sukkot_yom_tov(year):
+    # 15, 16 Tishrei, then Shemini Atzeret and Simchat Torah (22, 23 Tishrei).
+    return days_from(rosh_hashana(year), 14, 15, 21, 22)
+
+
+def sukkot_chol_hamoed(year):
+    return days_from(rosh_hashana(year), 16, 17, 18, 19, 20)  # 17-21 Tishrei
+
+
 # key: (name, group, dates in a year). Groups: 'public' (US public holidays), 'federal' (the other US federal
 # holidays), and 'other'. Listed in the order the website shows them.
 HOLIDAYS = {
@@ -82,8 +131,12 @@ HOLIDAYS = {
     'juneteenth': ('Juneteenth', 'federal', lambda y: with_day_off(date(y, 6, 19))),
     'columbus_day': ('Columbus Day', 'federal', lambda y: [nth_weekday(y, 10, MONDAY, 2)]),
     'veterans_day': ('Veterans Day', 'federal', lambda y: with_day_off(date(y, 11, 11))),
+    'good_friday': ('Good Friday', 'other', lambda y: [easter(y) - timedelta(days=2)]),
     'easter': ('Easter', 'other', lambda y: [easter(y)]),
     'easter_monday': ('Easter Monday', 'other', lambda y: [easter(y) + timedelta(days=1)]),
+    'pentecost': ('Christian Pentecost', 'other', lambda y: [easter(y) + timedelta(days=49)]),
+    'orthodox_good_friday': ('Orthodox Good Friday', 'other', lambda y: [orthodox_easter(y) - timedelta(days=2)]),
+    'orthodox_easter': ('Orthodox Easter', 'other', lambda y: [orthodox_easter(y)]),
     'mothers_day': ("Mother's Day", 'other', lambda y: [nth_weekday(y, 5, SUNDAY, 2)]),
     'fathers_day': ("Father's Day", 'other', lambda y: [nth_weekday(y, 6, SUNDAY, 3)]),
     'black_friday': ('Day after Thanksgiving', 'other', lambda y: [nth_weekday(y, 11, THURSDAY, 4) + timedelta(days=1)]),
@@ -93,7 +146,16 @@ HOLIDAYS = {
     'orthodox_christmas': ('Orthodox & Coptic Christmas', 'other', lambda y: [date(y, 1, 7)]),
     'rosh_hashana': ('Rosh HaShana', 'other', lambda y: [rosh_hashana(y), rosh_hashana(y) + timedelta(days=1)]),
     'yom_kippur': ('Yom Kippur', 'other', lambda y: [rosh_hashana(y) + timedelta(days=9)]),
+    'sukkot': ('Sukkot', 'other', sukkot_yom_tov),
+    'sukkot_chol_hamoed': ('Sukkot (Chol HaMoed)', 'other', sukkot_chol_hamoed),
+    'purim': ('Purim', 'other', lambda y: [purim(y)]),
+    'passover': ('Passover', 'other', passover_yom_tov),
+    'passover_chol_hamoed': ('Passover (Chol HaMoed)', 'other', passover_chol_hamoed),
+    'shavuot': ('Shavuot', 'other', shavuot),
 }
+
+# Days off that go with another one: Chol HaMoed can only be taken off along with its festival.
+PART_OF = {'passover_chol_hamoed': 'passover', 'sukkot_chol_hamoed': 'sukkot'}
 
 
 def holiday_dates(key, year):

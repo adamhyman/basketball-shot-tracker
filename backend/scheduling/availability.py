@@ -3,7 +3,7 @@
 from collections import defaultdict
 from datetime import timedelta
 
-from .holidays import HOLIDAYS, days_off
+from .holidays import HOLIDAYS, PART_OF, days_off
 from .models import CoachAvailability, CoachEvent, DateOverride
 
 DAY_MINUTES = 24 * 60
@@ -59,7 +59,8 @@ def normalize_weekly(value, location_ids=frozenset()):
 def normalize_days_off(value):
     if not isinstance(value, list) or not all(key in HOLIDAYS for key in value):
         raise ValueError('Unknown holiday.')
-    return [key for key in HOLIDAYS if key in value]
+    # Chol HaMoed only counts along with its festival.
+    return [key for key in HOLIDAYS if key in value and (key not in PART_OF or PART_OF[key] in value)]
 
 
 def without_location(ranges, location_id):

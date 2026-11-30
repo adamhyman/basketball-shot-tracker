@@ -1,7 +1,7 @@
 // A coach's schedule: their locations, weekly hours that repeat (optionally by location), changes for single
 // dates, events like clinics, and holidays off.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
 import {
@@ -822,10 +822,32 @@ function DaysOff({ availability, onSaved }: { availability: Availability; onSave
     setDirty(true);
     setNote(null);
   };
+  // The festival waiting on an answer about its Chol HaMoed.
+  const [asking, setAsking] = useState<{ festival: HolidayOption; extra: HolidayOption } | null>(null);
+  const extraOf = (key: string) => options?.find((o) => o.partOf === key);
+
   const toggle = (key: string) => {
     const next = new Set(chosen);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
+    const extra = extraOf(key);
+    if (next.has(key)) {
+      next.delete(key);
+      if (extra) next.delete(extra.key);
+    } else if (extra) {
+      setAsking({ festival: options!.find((o) => o.key === key)!, extra });
+      return;
+    } else {
+      next.add(key);
+    }
+    update(next);
+  };
+
+  const answer = (includeExtra: boolean) => {
+    if (!asking) return;
+    const next = new Set(chosen);
+    next.add(asking.festival.key);
+    if (includeExtra) next.add(asking.extra.key);
+    else next.delete(asking.extra.key);
+    setAsking(null);
     update(next);
   };
 
@@ -842,8 +864,27 @@ function DaysOff({ availability, onSaved }: { availability: Availability; onSave
     }
   };
 
-  const dateText = (dates: string[]) =>
-    dates.map((iso) => `${MONTHS[Number(iso.slice(5, 7)) - 1].slice(0, 3)} ${Number(iso.slice(8))}`).join(' & ');
+  // "Apr 2–3, 8–9": runs of days in a row are joined, and each month is named once.
+  const dateText = (dates: string[]) => {
+    const runs: string[][] = [];
+    for (const iso of dates) {
+      const last = runs[runs.length - 1];
+      if (last && addDays(last[last.length - 1], 1) === iso) last.push(iso);
+      else runs.push([iso]);
+    }
+    let month = '';
+    return runs
+      .map((run) => {
+        const first = run[0];
+        const end = run[run.length - 1];
+        const label = (iso: string, withMonth: boolean) =>
+          `${withMonth ? `${MONTHS[Number(iso.slice(5, 7)) - 1].slice(0, 3)} ` : ''}${Number(iso.slice(8))}`;
+        const firstLabel = label(first, first.slice(5, 7) !== month);
+        month = end.slice(5, 7);
+        return run.length === 1 ? firstLabel : `${firstLabel}–${label(end, end.slice(5, 7) !== first.slice(5, 7))}`;
+      })
+      .join(', ');
+  };
 
   if (!options) {
     return <Card title="Days off">{note ? <Message text={note.text} kind={note.kind} /> : <ActivityIndicator />}</Card>;
@@ -858,7 +899,8 @@ function DaysOff({ availability, onSaved }: { availability: Availability; onSave
         You won't be available on the days you check, every year. Dates shown are for {year}.
       </Text>
       {HOLIDAY_GROUPS.map(({ group, title, all }) => {
-        const inGroup = options.filter((o) => o.group === group);
+        // Chol HaMoed isn't listed on its own; it's offered when its festival is checked.
+        const inGroup = options.filter((o) => o.group === group && !o.partOf);
         const allChosen = inGroup.every((o) => chosen.has(o.key));
         return (
           <View key={group}>
@@ -878,16 +920,20 @@ function DaysOff({ availability, onSaved }: { availability: Availability; onSave
               />
             )}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, paddingLeft: all ? 30 : 0 }}>
-              {inGroup.map((o) => (
-                <Checkbox
-                  key={o.key}
-                  inColumns
-                  checked={chosen.has(o.key)}
-                  label={o.name}
-                  detail={dateText(o.dates)}
-                  onPress={() => toggle(o.key)}
-                />
-              ))}
+              {inGroup.map((o) => {
+                const extra = extraOf(o.key);
+                const withExtra = !!extra && chosen.has(o.key) && chosen.has(extra.key);
+                return (
+                  <Checkbox
+                    key={o.key}
+                    inColumns
+                    checked={chosen.has(o.key)}
+                    label={withExtra ? `${o.name}, with Chol HaMoed` : o.name}
+                    detail={dateText(withExtra ? [...o.dates, ...extra.dates].sort() : o.dates)}
+                    onPress={() => toggle(o.key)}
+                  />
+                );
+              })}
             </View>
           </View>
         );
@@ -898,6 +944,26 @@ function DaysOff({ availability, onSaved }: { availability: Availability; onSave
       <View style={{ marginTop: 16 }}>
         <Button label="Save days off" onPress={save} busy={busy} disabled={!dirty} />
       </View>
+      <Modal visible={!!asking} transparent animationType="fade" onRequestClose={() => setAsking(null)}>
+        <View style={{ flex: 1, backgroundColor: t.backdrop, justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+          {asking && (
+            <View style={{ backgroundColor: t.surface, borderRadius: 14, padding: 20, maxWidth: 440, width: '100%' }}>
+              <Text accessibilityRole="header" style={{ fontSize: 18, fontWeight: '700', color: t.heading }}>
+                Include Chol HaMoed?
+              </Text>
+              <Text style={{ color: t.text, lineHeight: 22, marginTop: 10 }}>
+                You'll be off for the Yom Tov days of {asking.festival.name} ({dateText(asking.festival.dates)} in {year}). Do you
+                also want the days of Chol HaMoed off ({dateText(asking.extra.dates)})?
+              </Text>
+              <View style={{ gap: 8, marginTop: 16 }}>
+                <Button label="Yes, include Chol HaMoed" onPress={() => answer(true)} />
+                <Button label="No, just Yom Tov" kind="secondary" onPress={() => answer(false)} />
+                <Button label="Cancel" kind="secondary" onPress={() => setAsking(null)} />
+              </View>
+            </View>
+          )}
+        </View>
+      </Modal>
     </Card>
   );
 }
