@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     'accounts',
     'tracker',
     'sync',
+    'scheduling',
 ]
 
 MIDDLEWARE = [

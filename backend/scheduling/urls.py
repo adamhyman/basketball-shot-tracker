@@ -1,0 +1,14 @@
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    path('availability/', views.availability),
+    path('availability/calendar/', views.availability_calendar),
+    path('availability/dates/<str:day>/', views.availability_date),
+    path('availability/holidays/', views.holidays),
+    path('locations/', views.locations),
+    path('locations/<int:location_id>/', views.location),
+    path('events/', views.events),
+    path('events/<int:event_id>/', views.event),
+]

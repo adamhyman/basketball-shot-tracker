@@ -8,10 +8,13 @@ import { DARK_THEME, LIGHT_THEME, ThemeContext } from '../theme';
 import { api, loadToken, saveToken, whenSignedOut, type ApiUser } from './api';
 import { AccountScreen } from './AccountScreen';
 import { AuthScreen } from './AuthScreen';
+import { AvailabilityScreen } from './AvailabilityScreen';
 import { Dashboard } from './Dashboard';
 import { InviteScreen } from './InviteScreen';
 import { APP_NAME, BRAND_NAME, LEGAL_PATHS, LegalScreen, legalPageFromUrl, type LegalPage } from './LegalScreen';
 import { Button } from './ui';
+
+type Section = 'players' | 'account' | 'availability';
 
 function inviteTokenFromUrl() {
   if (typeof window === 'undefined') return null;
@@ -25,7 +28,7 @@ export default function Portal() {
   const [user, setUser] = useState<ApiUser | null>(null);
   const [ready, setReady] = useState(false);
   const [inviteToken, setInviteToken] = useState(inviteTokenFromUrl);
-  const [view, setView] = useState<'players' | 'account'>('players');
+  const [view, setView] = useState<Section>('players');
   const [legalPage, setLegalPage] = useState<LegalPage | null>(legalPageFromUrl);
 
   // The legal pages have their own addresses, so they can be linked to and the back button works.
@@ -41,7 +44,7 @@ export default function Portal() {
     window.scrollTo?.(0, 0);
   };
 
-  const show = (next: 'players' | 'account') => {
+  const show = (next: Section) => {
     if (legalPage) goTo('/');
     setView(next);
   };
@@ -83,6 +86,7 @@ export default function Portal() {
   else if (inviteToken) page = <InviteScreen token={inviteToken} user={user} onSignedIn={setUser} onDone={inviteDone} />;
   else if (!user) page = <AuthScreen onSignedIn={setUser} />;
   else if (view === 'account') page = <AccountScreen user={user} onUserChanged={setUser} />;
+  else if (view === 'availability' && user.type === 'coach') page = <AvailabilityScreen />;
   else page = <Dashboard key={user.id} user={user} />;
 
   const navLink = (key: typeof view, label: string) => (
@@ -127,6 +131,7 @@ export default function Portal() {
               {user && !inviteToken && (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
                   {navLink('players', 'Players')}
+                  {user.type === 'coach' && navLink('availability', 'Schedule')}
                   {navLink('account', 'My account')}
                   <Button label="Log out" kind="secondary" onPress={logOut} />
                 </View>

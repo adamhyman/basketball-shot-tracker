@@ -7,6 +7,7 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/auth/', include('accounts.urls')),
     path('api/sync/', include('sync.urls')),
+    path('api/', include('scheduling.urls')),
     path('login/<str:token>/', login_link_page, name='login-link-page'),
     path('invite/<str:token>/', parent_invite_page, name='parent-invite-page'),
 ]

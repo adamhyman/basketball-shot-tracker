@@ -101,11 +101,11 @@ export function whenSignedOut(listener: () => void) {
   onSignedOut = listener;
 }
 
-async function call<T>(path: string, body?: unknown): Promise<T> {
+async function call<T>(path: string, body?: unknown, method?: 'PUT' | 'DELETE'): Promise<T> {
   let res: Response;
   try {
     res = await fetch(API_URL + path, {
-      method: body === undefined ? 'GET' : 'POST',
+      method: method ?? (body === undefined ? 'GET' : 'POST'),
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Token ${token}` } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -125,6 +125,37 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
 }
 
 type Session = { token: string; user: ApiUser };
+
+// Minutes after midnight in the coach's time zone: [[540, 720]] is 9 AM to noon.
+// A third item names a location: [540, 720, 3] is 9 AM to noon at location 3.
+export type TimeRange = [number, number] | [number, number, number];
+export type Ranges = TimeRange[];
+
+export type CoachLocation = { id: number; name: string; address: string; archived: boolean };
+
+export type CoachEvent = {
+  id: number;
+  title: string;
+  description: string;
+  date: string;
+  start: number;
+  end: number;
+  locationId: number;
+  locationName: string;
+};
+
+export type EventFields = Omit<CoachEvent, 'id' | 'locationName'>;
+
+export type Availability = {
+  timezone: string;
+  // Monday is "0", Sunday is "6".
+  weekly: Record<string, Ranges>;
+  daysOff: string[];
+};
+
+export type CalendarDay = { date: string; ranges: Ranges; holiday: string | null; override: boolean; events: CoachEvent[] };
+
+export type HolidayOption = { key: string; name: string; group: 'public' | 'federal' | 'other'; dates: string[] };
 
 export type NewAccount = {
   firstName: string;
@@ -157,6 +188,22 @@ export const api = {
     call<{ detail?: string; phone?: string; message?: string; url?: string }>('/api/auth/parent-invites/', { youthId, via }),
   inviteInfo: (inviteToken: string) => call<InviteInfo>('/api/auth/parent-invites/info/', { token: inviteToken }),
   acceptInvite: (inviteToken: string) => call<{ youth: ApiUser }>('/api/auth/parent-invites/accept/', { token: inviteToken }),
+  availability: () => call<Availability>('/api/availability/'),
+  saveAvailability: (changes: Partial<Availability>) => call<Availability>('/api/availability/', changes, 'PUT'),
+  availabilityCalendar: (start: string, days: number) =>
+    call<{ timezone: string; days: CalendarDay[] }>(`/api/availability/calendar/?start=${start}&days=${days}`),
+  setDateHours: (date: string, ranges: Ranges) => call<CalendarDay>(`/api/availability/dates/${date}/`, { ranges }, 'PUT'),
+  clearDateHours: (date: string) => call<CalendarDay>(`/api/availability/dates/${date}/`, undefined, 'DELETE'),
+  locations: () => call<CoachLocation[]>('/api/locations/'),
+  addLocation: (name: string, address: string) => call<CoachLocation>('/api/locations/', { name, address }),
+  editLocation: (id: number, name: string, address: string) =>
+    call<CoachLocation>(`/api/locations/${id}/`, { name, address }, 'PUT'),
+  removeLocation: (id: number) => call<void>(`/api/locations/${id}/`, undefined, 'DELETE'),
+  events: () => call<CoachEvent[]>('/api/events/'),
+  addEvent: (fields: EventFields) => call<CoachEvent>('/api/events/', fields),
+  editEvent: (id: number, fields: EventFields) => call<CoachEvent>(`/api/events/${id}/`, fields, 'PUT'),
+  deleteEvent: (id: number) => call<void>(`/api/events/${id}/`, undefined, 'DELETE'),
+  holidays: (year: number) => call<HolidayOption[]>(`/api/availability/holidays/?year=${year}`),
   loginLink: (userId: number) => call<{ url: string; expiresAt: number }>('/api/auth/login-links/', { userId }),
 };
 

@@ -32,6 +32,7 @@ Locally nothing changes: with no `DATABASE_URL` it uses SQLite, and with no `RES
 - `accounts`: `User` (Player, Coach, Youth, or Parent), `Link` (a coach or parent who can see and record for another user), login, email verification, claiming accounts, login links, and parent invites.
 - `tracker`: shots, free throws, rebounds, practice locations, and practice sessions.
 - `sync`: the change counter and `POST /api/sync/`.
+- `scheduling`: coaches' locations, availability, and events, and the holiday dates in `scheduling/holidays.py`.
 
 ## API
 
@@ -55,6 +56,14 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/parent-invites/` | `youthId, via` (`email` or `phone`) | A youth's coach or parent invites the youth's parent. Email is sent by the server; phone returns `{phone, message, url, expiresAt}` for the app to text |
 | `POST /api/auth/parent-invites/info/` | `token` | No login needed. Returns `{youth, invitedBy, email, phone, hasAccount}` so the app can offer sign up or log in |
 | `POST /api/auth/parent-invites/accept/` | `token` | Links the logged-in user to the youth as a parent |
+| `GET`/`PUT /api/availability/` | `weekly, daysOff, timezone` | Coaches only. Weekly hours repeat every week: `{"0": [[540, 720]]}` is Mondays 9 AM to noon, in minutes in the coach's time zone. `daysOff` lists holiday keys |
+| `GET /api/availability/calendar/?start=YYYY-MM-DD&days=N` | | When and where the coach is available on each date, after holidays, date changes, and events, plus that day's events |
+| `PUT`/`DELETE /api/availability/dates/YYYY-MM-DD/` | `ranges` | Sets the coach's hours on one date (`[]` for unavailable), or goes back to the usual hours. Wins over weekly hours and holidays |
+| `GET /api/availability/holidays/?year=YYYY` | | The holidays a coach can take off, with their dates that year |
+| `GET`/`POST /api/locations/` | `name, address` | Coaches only. Their locations (`?all=1` includes removed ones), or add one. Availability ranges can name one as a third item: `[540, 720, 3]` |
+| `PUT`/`DELETE /api/locations/<id>/` | `name, address` | Rename or remove a location. Removing keeps its events, and takes availability there off the schedule |
+| `GET`/`POST /api/events/` | `title, description, date, start, end, locationId` | Coaches only. Events from `?start=` to `&end=` (default: the next year), or add one, like a skills clinic from 2 to 4 PM (`start: 840, end: 960`). An event's time isn't available |
+| `PUT`/`DELETE /api/events/<id>/` | same as above | Change or delete an event |
 | `POST /api/sync/` | `cursor, changes` | See `sync/views.py` |
 
 ## Youth accounts and login links
