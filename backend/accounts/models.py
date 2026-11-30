@@ -161,3 +161,17 @@ class VerificationCode(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
     attempts = models.PositiveSmallIntegerField(default=0)
+
+
+class LoginLink(models.Model):
+    """A one-time link a parent sends their child (by email or iMessage) to log the child in on a device.
+    Only a hash of the token is stored, so the database alone can't be used to log anyone in."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
+    created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
+    token_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+
+    def __str__(self):
+        return f'Login link for {self.user}'

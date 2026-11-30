@@ -2,6 +2,7 @@
   "expo": {
     "name": "Basketball Shot Tracker",
     "slug": "basketball-shot-tracker",
+    "scheme": "shottracker",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",

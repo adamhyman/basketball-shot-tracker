@@ -140,6 +140,10 @@ REST_FRAMEWORK = {
 # The first sync uploads everything already saved on the phone.
 DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 
+# Where a login link's page sends the child. A dev build uses the app's scheme; in Expo Go set it to
+# the exp:// address Expo prints, plus /--/login (e.g. exp://192.168.1.20:8081/--/login).
+APP_LOGIN_URL = os.environ.get('APP_LOGIN_URL', 'shottracker://login')
+
 DEFAULT_FROM_EMAIL = 'Shot Tracker <no-reply@shottracker.local>'
 
 

@@ -34,7 +34,17 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/verify-email/confirm/` | `code` | |
 | `POST /api/auth/claim/start/` | `email` | Emails a code to a user a coach or parent added |
 | `POST /api/auth/claim/finish/` | `email, code, password` | Sets the password, returns `{token, user}` |
+| `POST /api/auth/login-links/` | `userId` | A parent makes a one-time login link for their Youth. Returns `{url, expiresAt}` |
+| `POST /api/auth/login-links/use/` | `token` | Logs in with a login link's token. Returns `{token, user}` |
 | `POST /api/sync/` | `cursor, changes` | See `sync/views.py` |
+
+## Youth accounts and login links
+
+A parent adds a Youth (first and last name, email, phone) by syncing a `users` record with `type: "youth"` and a `links` record with `role: "parent"`. To get the child onto their own device, the parent makes a login link and shares it by email or iMessage.
+
+The link opens `/login/<token>/`, a page whose button opens the app at `APP_LOGIN_URL?token=<token>`. The app then calls `login-links/use/`. Opening the page doesn't use up the link, because message apps open links to show previews. A link works once, expires after 7 days, and making a new one stops the old one from working.
+
+`APP_LOGIN_URL` defaults to `shottracker://login`, the app's scheme. Expo Go ignores that scheme, so while testing in Expo Go set it to the `exp://` address Expo prints plus `/--/login`.
 
 ## How sync works
 

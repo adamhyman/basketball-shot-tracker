@@ -1,10 +1,12 @@
 import re
+from datetime import timedelta
 
 from django.core import mail
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import User
+from .models import Link, LoginLink, User
 
 PASSWORD = 'free-throw-line-15'
 
@@ -136,3 +138,95 @@ class AdminTests(TestCase):
         self.assertEqual(self.client.get('/admin/accounts/user/').status_code, 200)
         self.assertEqual(self.client.get('/admin/accounts/user/add/').status_code, 200)
         self.assertEqual(self.client.get(f'/admin/accounts/user/{admin.pk}/change/').status_code, 200)
+
+
+T = 1_780_000_000_000
+
+
+@override_settings(APP_LOGIN_URL='shottracker://login')
+class LoginLinkTests(TestCase):
+    def setUp(self):
+        self.parent = User.objects.create_user('parent@example.com', PASSWORD, type='parent')
+        self.parent_client = APIClient()
+        self.parent_client.force_authenticate(self.parent)
+        # The parent adds their child by syncing, as the app does.
+        res = self.parent_client.post('/api/sync/', {'cursor': 0, 'changes': {
+            'users': [{'id': 'kid1', 'firstName': 'Kid', 'lastName': 'Lee', 'type': 'youth',
+                       'email': 'kid@example.com', 'phone': '555-123-4567', 'updatedAt': T}],
+            'links': [{'id': 'link1', 'managerId': self.parent.pk, 'memberId': 'kid1', 'role': 'parent',
+                       'updatedAt': T}],
+        }}, format='json')
+        self.assertEqual(res.data['rejected'], [])
+        self.kid = User.objects.get(pk='kid1')
+
+    def make_link(self, client=None, user_id='kid1'):
+        return (client or self.parent_client).post('/api/auth/login-links/', {'userId': user_id}, format='json')
+
+    def token_from(self, res):
+        return re.search(r'/login/([^/]+)/$', res.data['url']).group(1)
+
+    def use(self, token):
+        return APIClient().post('/api/auth/login-links/use/', {'token': token}, format='json')
+
+    def test_parent_adds_youth_with_name_email_and_phone(self):
+        self.assertEqual((self.kid.first_name, self.kid.last_name), ('Kid', 'Lee'))
+        self.assertEqual((self.kid.email, self.kid.phone), ('kid@example.com', '+15551234567'))
+        self.assertFalse(self.kid.claimed)
+
+    def test_link_logs_the_child_in_once(self):
+        res = self.make_link()
+        self.assertEqual(res.status_code, 201)
+        token = self.token_from(res)
+        self.assertGreaterEqual(len(token), 40)
+
+        res = self.use(token)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['user']['id'], 'kid1')
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f'Token {res.data["token"]}')
+        self.assertEqual(client.get('/api/auth/me/').data['id'], 'kid1')
+
+        self.assertEqual(self.use(token).status_code, 400)
+
+    def test_opening_the_page_doesnt_use_the_link(self):
+        token = self.token_from(self.make_link())
+        page = self.client.get(f'/login/{token}/')
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, f'shottracker://login?token={token}')
+        self.assertEqual(self.use(token).status_code, 200)
+
+    def test_new_link_replaces_the_old_one(self):
+        old = self.token_from(self.make_link())
+        new = self.token_from(self.make_link())
+        self.assertEqual(self.use(old).status_code, 400)
+        self.assertEqual(self.use(new).status_code, 200)
+
+    def test_expired_link_fails(self):
+        token = self.token_from(self.make_link())
+        LoginLink.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.use(token).status_code, 400)
+
+    def test_wrong_token_fails(self):
+        self.make_link()
+        for token in ['nope', '', None, 'x' * 500]:
+            self.assertEqual(self.use(token).status_code, 400, token)
+
+    def test_only_the_childs_parent_can_make_a_link(self):
+        stranger = User.objects.create_user('stranger@example.com', PASSWORD, type='parent')
+        client = APIClient()
+        client.force_authenticate(stranger)
+        self.assertEqual(self.make_link(client).status_code, 403)
+        self.assertEqual(APIClient().post('/api/auth/login-links/', {'userId': 'kid1'}).status_code, 401)
+
+    def test_no_link_after_the_parent_link_is_removed(self):
+        Link.objects.filter(pk='link1').update(deleted=True)
+        self.assertEqual(self.make_link().status_code, 403)
+
+    def test_coaches_and_non_youth_cant_get_links(self):
+        coach = User.objects.create_user('coach@example.com', PASSWORD, type='coach')
+        Link.objects.create(id='link2', manager=coach, member=self.kid, role='coach', updated_at=timezone.now(), version=0)
+        client = APIClient()
+        client.force_authenticate(coach)
+        self.assertEqual(self.make_link(client).status_code, 403)
+        User.objects.filter(pk='kid1').update(type='player')
+        self.assertEqual(self.make_link().status_code, 403)
