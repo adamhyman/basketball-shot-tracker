@@ -1,0 +1,34 @@
+# Render Blueprint: the Django API and its Postgres database.
+# In Render: New > Blueprint, then pick this repository. It asks for the values marked sync: false.
+services:
+  - type: web
+    name: shot-tracker-api
+    runtime: python
+    rootDir: backend
+    # Free instances sleep after ~15 minutes without traffic and take up to a minute to wake.
+    plan: free
+    buildCommand: pip install uv && uv sync --frozen && uv run manage.py collectstatic --noinput
+    # Migrations run on every start, since pre-deploy commands need a paid plan.
+    startCommand: uv run manage.py migrate --noinput && uv run gunicorn config.wsgi --bind 0.0.0.0:$PORT
+    healthCheckPath: /admin/login/
+    envVars:
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: shot-tracker-db
+          property: connectionString
+      # Your Resend API key. Entered in the Render dashboard, never committed.
+      - key: RESEND_API_KEY
+        sync: false
+      # A sender on a domain you verified in Resend, e.g. Shot Tracker <no-reply@yourdomain.com>
+      - key: EMAIL_FROM
+        sync: false
+      # Where login link pages send the child: the app's scheme in a real build.
+      - key: APP_LOGIN_URL
+        value: shottracker://login
+
+databases:
+  - name: shot-tracker-db
+    # Free Render Postgres databases expire after a while; use a paid plan for real data.
+    plan: free

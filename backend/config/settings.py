@@ -13,21 +13,35 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 import os
 from pathlib import Path
 
+import dj_database_url
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
+# Deployment checklist: https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY') or 'django-insecure-yef$mq+5vm(rklg7y!4!ex^+v*p&b30h8&ga0(^8fw8nh5jvpu'
+# Render sets RENDER on its servers. Everywhere else is a development machine.
+ON_RENDER = 'RENDER' in os.environ
+DEBUG = os.environ.get('DJANGO_DEBUG', '0' if ON_RENDER else '1') == '1'
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY')
+if not SECRET_KEY:
+    if not DEBUG:
+        raise RuntimeError('Set DJANGO_SECRET_KEY.')
+    SECRET_KEY = 'django-insecure-yef$mq+5vm(rklg7y!4!ex^+v*p&b30h8&ga0(^8fw8nh5jvpu'
 
-# Any host while developing, so a phone on the same Wi-Fi can reach this Mac by its IP address.
-ALLOWED_HOSTS = ['*'] if DEBUG else []
+if DEBUG:
+    # Any host while developing, so a phone on the same Wi-Fi can reach this computer by its IP address.
+    ALLOWED_HOSTS = ['*']
+else:
+    # Render provides the service's own hostname; add custom domains in DJANGO_ALLOWED_HOSTS, comma separated.
+    ALLOWED_HOSTS = [h for h in [os.environ.get('RENDER_EXTERNAL_HOSTNAME'), *os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',')] if h]
+    CSRF_TRUSTED_ORIGINS = [f'https://{h}' for h in ALLOWED_HOSTS]
+    # Render serves HTTPS and passes requests on as HTTP. This makes Django (and login link URLs) use https.
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 
 
 # Application definition
@@ -48,6 +62,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # Serves the admin's CSS and JavaScript in production.
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -79,14 +95,18 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-        # Take the write lock when a transaction starts, so concurrent syncs wait instead of failing.
-        'OPTIONS': {'transaction_mode': 'IMMEDIATE'},
+if os.environ.get('DATABASE_URL'):
+    # Postgres on Render.
+    DATABASES = {'default': dj_database_url.config(conn_max_age=600, conn_health_checks=True)}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+            # Take the write lock when a transaction starts, so concurrent syncs wait instead of failing.
+            'OPTIONS': {'transaction_mode': 'IMMEDIATE'},
+        }
     }
-}
 
 
 # Password validation
@@ -124,6 +144,11 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
+}
 
 
 # Accounts and API
@@ -144,14 +169,32 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 # the exp:// address Expo prints, plus /--/login (e.g. exp://192.168.1.20:8081/--/login).
 APP_LOGIN_URL = os.environ.get('APP_LOGIN_URL', 'shottracker://login')
 
-DEFAULT_FROM_EMAIL = 'Shot Tracker <no-reply@shottracker.local>'
+# Must be an address on a domain verified in Resend, e.g. 'Shot Tracker <no-reply@yourdomain.com>'.
+DEFAULT_FROM_EMAIL = os.environ.get('EMAIL_FROM', 'Shot Tracker <no-reply@shottracker.local>')
 
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
-MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
-}
+if os.environ.get('RESEND_API_KEY'):
+    # Resend over SMTP: https://resend.com/docs/send-with-smtp
+    MAILERS = {
+        'default': {
+            'BACKEND': 'django.core.mail.backends.smtp.EmailBackend',
+            'OPTIONS': {
+                'host': 'smtp.resend.com',
+                'port': 465,
+                'username': 'resend',
+                'password': os.environ['RESEND_API_KEY'],
+                'use_ssl': True,
+                'timeout': 10,
+            },
+        },
+    }
+else:
+    # Print emails in the runserver terminal while developing.
+    MAILERS = {
+        'default': {
+            'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        },
+    }

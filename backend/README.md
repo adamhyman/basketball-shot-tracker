@@ -14,6 +14,17 @@ uv run manage.py test
 
 Emails (verification and claim codes) are printed in the runserver terminal while developing.
 
+## Deploy to Render
+
+[`render.yaml`](../render.yaml) sets up the API and a Postgres database. In Render, choose New > Blueprint and pick this repository. It asks for:
+
+- `RESEND_API_KEY`: your Resend API key. Without it, emails are only printed to the server log.
+- `EMAIL_FROM`: a sender on a domain you verified in Resend, e.g. `Shot Tracker <no-reply@yourdomain.com>`.
+
+Render generates `DJANGO_SECRET_KEY` and connects `DATABASE_URL`. Migrations run each time the server starts. To make an admin account, open the service's Shell tab and run `uv run manage.py createsuperuser`.
+
+Locally nothing changes: with no `DATABASE_URL` it uses SQLite, and with no `RESEND_API_KEY` emails print in the terminal.
+
 ## Apps
 
 - `accounts`: `User` (Player, Coach, Youth, or Parent), `Link` (a coach or parent who can see and record for another user), login, email verification, and claiming accounts.
