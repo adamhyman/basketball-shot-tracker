@@ -17,7 +17,8 @@ export function Card({ children, title }: { children: ReactNode; title?: string 
 export function Field({ label, hint, ...input }: TextInputProps & { label: string; hint?: string }) {
   const { t } = useTheme();
   return (
-    <View style={{ marginBottom: 12, flexGrow: 1, flexBasis: 220 }}>
+    // minWidth, not flexBasis: in a column flexBasis sets height, which left big gaps between stacked fields.
+    <View style={{ marginBottom: 12, flexGrow: 1, minWidth: 220 }}>
       <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 4 }}>{label}</Text>
       <TextInput
         placeholderTextColor={t.muted}
