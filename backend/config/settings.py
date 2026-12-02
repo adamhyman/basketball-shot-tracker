@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
 
 import dj_database_url
@@ -177,6 +178,18 @@ APP_LOGIN_URL = os.environ.get('APP_LOGIN_URL', 'shottracker://login')
 # Where a parent invite's page sends the parent. In Expo Go, the exp:// address plus /--/invite.
 APP_INVITE_URL = os.environ.get('APP_INVITE_URL', 'shottracker://invite')
 
+# Texts (login codes sent to a phone) go through Twilio. Without these, phones can't get codes, except that
+# while developing the texts are printed in the runserver terminal.
+TWILIO_ACCOUNT_SID = os.environ.get('TWILIO_ACCOUNT_SID', '')
+TWILIO_AUTH_TOKEN = os.environ.get('TWILIO_AUTH_TOKEN', '')
+# The number texts come from, like +15551234567.
+TWILIO_FROM = os.environ.get('TWILIO_FROM', '')
+
+# How many login codes one IP address can ask for (or sign-ups it can start), against abuse. None turns it off,
+# as tests do, since they all come from the same address.
+TESTING = len(sys.argv) > 1 and sys.argv[1] == 'test'
+LOGIN_CODE_RATE = None if TESTING else os.environ.get('LOGIN_CODE_RATE', '20/hour')
+
 # The parents and coaches website (the Expo app's web build), e.g. https://shot-tracker-web.onrender.com.
 # Invite pages link to it, and it may call the API from the browser.
 WEB_APP_URL = os.environ.get('WEB_APP_URL', 'http://localhost:8081' if DEBUG else '').rstrip('/')
@@ -199,7 +212,8 @@ if os.environ.get('RESEND_API_KEY'):
     # Resend over SMTP: https://resend.com/docs/send-with-smtp
     MAILERS = {
         'default': {
-            'BACKEND': 'django.core.mail.backends.smtp.EmailBackend',
+            # Django's SMTP backend, also saving each email in the SentEmail table.
+            'BACKEND': 'accounts.mail.SmtpBackend',
             'OPTIONS': {
                 'host': 'smtp.resend.com',
                 'port': 465,
@@ -214,6 +228,6 @@ else:
     # Print emails in the runserver terminal while developing.
     MAILERS = {
         'default': {
-            'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+            'BACKEND': 'accounts.mail.ConsoleBackend',
         },
     }

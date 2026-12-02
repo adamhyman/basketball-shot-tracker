@@ -1,0 +1,128 @@
+// An event's sign-up page: /events/123. Anyone can see it; logging in lets you sign up yourself or your players.
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Text, View } from 'react-native';
+
+import { useTheme } from '../theme';
+import { agesLabel, api, ApiError, type ApiUser, type EventPage } from './api';
+import { AuthScreen } from './AuthScreen';
+import { longDate, StatusBadge, timeLabel } from './AvailabilityScreen';
+import { Button, Card, confirm, Message } from './ui';
+
+const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
+
+type Person = NonNullable<EventPage['people']>[number];
+
+export function EventScreen({ eventId, user, onSignedIn }: { eventId: number; user: ApiUser | null; onSignedIn: (user: ApiUser) => void }) {
+  const { t } = useTheme();
+  const [event, setEvent] = useState<EventPage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+
+  const load = useCallback(() => {
+    api.eventPage(eventId).then(setEvent, (e) => setError(errorText(e)));
+  }, [eventId]);
+
+  // Again after logging in, to get who you can sign up.
+  useEffect(load, [load, user?.id]);
+
+  if (!event) {
+    return (
+      <View style={{ maxWidth: 560, width: '100%', alignSelf: 'center' }}>
+        <Card title="Event">{error ? <Message text={error} /> : <ActivityIndicator />}</Card>
+      </View>
+    );
+  }
+
+  const ages = agesLabel(event);
+  const fits = (age: number) => (event.minAge === null || age >= event.minAge) && (event.maxAge === null || age <= event.maxAge);
+
+  const run = async (person: Person, action: () => Promise<unknown>, done: string) => {
+    setBusy(person.id);
+    setError(null);
+    setNote(null);
+    try {
+      await action();
+      setNote(done);
+      load();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const signUp = async (person: Person) => {
+    // Without a date of birth the server can't check the age, so the person signing up confirms it.
+    const confirmAge = !!ages && person.age === null;
+    if (confirmAge && !(await confirm(`Confirm that ${person.isYou ? 'you' : person.name} will be ${ages!.toLowerCase()} on ${longDate(event.date)}.`, 'Yes, sign up'))) return;
+    run(person, () => api.signUp(event.id, person.id, confirmAge), `${person.isYou ? "You're" : `${person.name} is`} signed up.`);
+  };
+
+  const cancel = async (person: Person) => {
+    if (!(await confirm(`Cancel ${person.isYou ? 'your' : `${person.name}'s`} spot at ${event.title}?`, 'Cancel spot'))) return;
+    run(person, () => api.cancelSignup(event.id, person.signupId!), `${person.isYou ? 'Your' : `${person.name}'s`} spot is cancelled.`);
+  };
+
+  const line = { color: t.mutedStrong, marginTop: 4, lineHeight: 20 };
+
+  return (
+    <View style={{ maxWidth: 560, width: '100%', alignSelf: 'center', gap: 16 }}>
+      <Card>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <Text style={{ fontSize: 24, fontWeight: '800', color: t.heading }}>{event.title}</Text>
+          <StatusBadge event={event} />
+        </View>
+        <Text style={line}>With {event.coachName}</Text>
+        <Text style={line}>
+          {longDate(event.date)}, {timeLabel(event.start)} – {timeLabel(event.end)} ({event.timezone.replace(/_/g, ' ')} time)
+        </Text>
+        <Text style={line}>
+          {event.locationName}
+          {event.locationAddress ? `, ${event.locationAddress}` : ''}
+        </Text>
+        {ages && <Text style={line}>{ages}</Text>}
+        {!!event.description && <Text style={[line, { color: t.text, marginTop: 12 }]}>{event.description}</Text>}
+      </Card>
+      {event.past ? (
+        <Message kind="info" text="This event has already happened." />
+      ) : !user || !event.people ? (
+        <AuthScreen onSignedIn={onSignedIn} intro="Log in or create an account to sign up." />
+      ) : (
+        <Card title="Who's going?">
+          <Message text={error} />
+          {note && <Message kind="success" text={note} />}
+          {event.people.map((p) => {
+            const outOfRange = p.age !== null && !fits(p.age);
+            return (
+              <View
+                key={p.id}
+                style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingVertical: 10, borderTopWidth: 1, borderTopColor: t.grid }}
+              >
+                <View style={{ flex: 1, minWidth: 160 }}>
+                  <Text style={{ fontSize: 16, fontWeight: '600', color: t.heading }}>
+                    {p.name}
+                    {p.isYou && <Text style={{ color: t.muted, fontWeight: '400' }}> (you)</Text>}
+                  </Text>
+                  {p.signupId !== null ? (
+                    <Text style={{ color: '#2b8a3e', marginTop: 2 }}>Signed up</Text>
+                  ) : outOfRange ? (
+                    <Text style={{ color: t.muted, marginTop: 2 }}>
+                      Will be {p.age}, so can't go ({ages!.toLowerCase()})
+                    </Text>
+                  ) : null}
+                </View>
+                {p.signupId !== null ? (
+                  <Button label="Cancel" kind="secondary" onPress={() => cancel(p)} busy={busy === p.id} />
+                ) : (
+                  <Button label="Sign up" onPress={() => signUp(p)} busy={busy === p.id} disabled={outOfRange || event.status === 'full'} />
+                )}
+              </View>
+            );
+          })}
+          {event.status === 'full' && <Text style={{ color: t.muted, marginTop: 8 }}>This event is full.</Text>}
+        </Card>
+      )}
+    </View>
+  );
+}

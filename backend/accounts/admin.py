@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 
-from .models import Link, ParentInvite, User
+from .models import Link, ParentInvite, SentEmail, User
 
 
 class UserAddForm(UserCreationForm):
@@ -52,3 +52,18 @@ class LinkAdmin(admin.ModelAdmin):
 class ParentInviteAdmin(admin.ModelAdmin):
     list_display = ['youth', 'email', 'phone', 'invited_by', 'created_at', 'expires_at']
     readonly_fields = ['token_hash']
+
+
+@admin.register(SentEmail)
+class SentEmailAdmin(admin.ModelAdmin):
+    list_display = ['sent_at', 'email_type', 'to', 'subject', 'triggered_by', 'status']
+    list_filter = ['email_type', 'status', 'sent_at']
+    search_fields = ['to', 'subject', 'body', 'triggered_by__email']
+    readonly_fields = ['sent_at', 'email_type', 'triggered_by', 'to', 'from_email', 'subject', 'body', 'html', 'status', 'error']
+
+    # A record of what went out, so it can't be added to or changed by hand.
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

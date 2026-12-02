@@ -1,8 +1,8 @@
+import base64
+import binascii
 from urllib.parse import urlencode
 
 from django.conf import settings
-from django.contrib.auth import authenticate
-from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.shortcuts import render
@@ -10,17 +10,19 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.authtoken.models import Token
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.response import Response
 
-from .backends import find_user
+from . import sms
+from .backends import TEST_ACCOUNT_EMAIL, TEST_LOGIN_CODE
 from . import invites
 from .codes import send_code, use_code
 from sync.models import next_version
 
 from .login_links import create_link, use_link
-from .models import Link, User, VerificationCode, normalize_email, normalize_phone
+from .models import Link, ProfilePhoto, User, VerificationCode, normalize_email, normalize_phone
 from .profiles import ADULT_ACCOUNT_AGE, apply_profile, parse_id
 
 
@@ -33,9 +35,34 @@ def logged_in(user, code=status.HTTP_200_OK):
     return Response({'token': token.key, 'user': user.to_json()}, status=code)
 
 
+class LoginCodeThrottle(AnonRateThrottle):
+    """Limits how many codes one IP address can have sent, so nobody can use us to flood inboxes and phones."""
+
+    scope = 'login_code'
+
+    def get_rate(self):
+        return settings.LOGIN_CODE_RATE
+
+
+def contact_from(identifier):
+    """('email', address) or ('phone', number) from what someone typed. Raises ValidationError."""
+    identifier = str(identifier or '').strip()
+    if settings.DEBUG and identifier.lower() == TEST_ACCOUNT_EMAIL:
+        return 'email', TEST_ACCOUNT_EMAIL
+    if '@' in identifier:
+        return 'email', normalize_email(identifier)
+    phone = normalize_phone(identifier)
+    if not phone:
+        raise ValidationError('Enter your email or phone number.')
+    return 'phone', phone
+
+
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@throttle_classes([LoginCodeThrottle])
 def register(request):
+    """Makes an account from firstName, lastName, type, email, and phone, and sends a login code to the email
+    (or the phone, without one). Logging in with it finishes signing up."""
     data = request.data
     try:
         email = normalize_email(data.get('email'))
@@ -48,13 +75,15 @@ def register(request):
         return error('Youth accounts are added by a coach or parent.')
     if data.get('type') not in User.Type.values:
         return error('Choose Player, Coach, or Parent.')
+    if not email and not sms.available():
+        return error("We can't text codes yet, so sign up with your email.")
     existing = (email and User.objects.filter(email=email).first()) or (
         phone and User.objects.filter(phone=phone).first()
     )
     if existing:
         if not existing.claimed:
-            return error('You were already added by a coach or parent. Claim your account instead.', 409)
-        return error('An account with this email or phone number already exists.', 409)
+            return error('You were already added by a coach or parent. Log in with a code instead.', 409)
+        return error('An account with this email or phone number already exists. Log in instead.', 409)
 
     user = User(
         first_name=str(data.get('firstName') or '').strip()[:150],
@@ -62,28 +91,67 @@ def register(request):
         email=email,
         phone=phone,
         type=data['type'],
+        claimed=True,
     )
-    password = data.get('password') or ''
-    try:
-        validate_password(password, user)
-    except ValidationError as e:
-        return error(' '.join(e.messages))
-    user.set_password(password)
+    user.set_unusable_password()
     try:
         user.save()
     except IntegrityError:  # someone else registered the same email or phone a moment ago
-        return error('An account with this email or phone number already exists.', 409)
-    if email:
-        send_code(user, VerificationCode.Purpose.VERIFY_EMAIL)
-    return logged_in(user, status.HTTP_201_CREATED)
+        return error('An account with this email or phone number already exists. Log in instead.', 409)
+    via = 'email' if email else 'phone'
+    send_code(user, VerificationCode.Purpose.LOGIN, via, triggered_by=user)
+    return Response({'detail': f'We sent a code to {email or phone}.', 'identifier': email or phone}, status=status.HTTP_201_CREATED)
 
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
-def login(request):
-    user = authenticate(request, identifier=request.data.get('identifier'), password=request.data.get('password'))
+@throttle_classes([LoginCodeThrottle])
+def login_code_start(request):
+    """Sends a login code to {identifier}, an email or phone number. Answers the same whether or not there's an
+    account, so it can't be used to find out who's signed up."""
+    try:
+        via, contact = contact_from(request.data.get('identifier'))
+    except ValidationError as e:
+        return error(e.messages[0])
+    if via == 'phone' and not sms.available():
+        return error("We can't text codes yet. Use your email instead.")
+    user = User.objects.filter(**{via: contact}, is_active=True).first()
+    if user is not None:
+        try:
+            send_code(user, VerificationCode.Purpose.LOGIN, via)
+        except sms.Unavailable:
+            return error("We can't text codes yet. Use your email instead.")
+    return Response({'detail': f"If there's an account for {contact}, we sent it a code. It expires in 15 minutes."})
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def login_code_verify(request):
+    """Logs in with {identifier, code}. The code arrived, so that email or phone is verified, and the person
+    runs the account from now on."""
+    wrong = error('That code is wrong or has expired.', status.HTTP_401_UNAUTHORIZED)
+    try:
+        via, contact = contact_from(request.data.get('identifier'))
+    except ValidationError:
+        return wrong
+    user = User.objects.filter(**{via: contact}, is_active=True).first()
     if user is None:
-        return error('Wrong email, phone number, or password.', status.HTTP_401_UNAUTHORIZED)
+        return wrong
+    code = str(request.data.get('code') or '').strip()
+    # While developing, the test account from ensure_test_user logs in with a fixed code.
+    if settings.DEBUG and user.email == TEST_ACCOUNT_EMAIL and code == TEST_LOGIN_CODE:
+        used = 'email'
+    else:
+        with transaction.atomic():
+            used = use_code(user, VerificationCode.Purpose.LOGIN, code)
+        if used is None:
+            return wrong
+    if used == 'email':
+        user.email_verified = True
+    else:
+        user.phone_verified = True
+    user.claimed = True
+    user.save()
     return logged_in(user)
 
 
@@ -105,7 +173,7 @@ ADULT_TYPES = (User.Type.PLAYER, User.Type.COACH, User.Type.PARENT)
 @api_view(['POST'])
 def change_account_type(request):
     """Switches between Player, Coach, and Parent. A youth may switch to one of those at 14, once their
-    email or phone is verified; one with no password yet (logged in by a login link) sets one here."""
+    email or phone is verified, and from then on logs in with codes to it."""
     user = request.user
     new_type = request.data.get('type')
     if new_type not in ADULT_TYPES:
@@ -117,13 +185,7 @@ def change_account_type(request):
             return error(f'You can switch accounts once you are {ADULT_ACCOUNT_AGE}.', status.HTTP_403_FORBIDDEN)
         if not ((user.email and user.email_verified) or (user.phone and user.phone_verified)):
             return error('Verify your email or phone number first.', status.HTTP_403_FORBIDDEN)
-        if not user.claimed:
-            password = request.data.get('password') or ''
-            try:
-                validate_password(password, user)
-            except ValidationError as e:
-                return error(' '.join(e.messages))
-            user.set_password(password)
+        user.claimed = True
         # Their coaches and parents stay linked, but no longer set these.
         user.parent_email = user.parent_phone = None
     user.type = new_type
@@ -133,64 +195,13 @@ def change_account_type(request):
 
 
 @api_view(['POST'])
-def change_password(request):
-    """Takes currentPassword and newPassword. Other devices stay logged in, since they share the token."""
-    user = request.user
-    if not user.claimed:
-        return error("Your account doesn't have a password yet.")
-    if not user.check_password(request.data.get('currentPassword') or ''):
-        return error('Your current password is wrong.')
-    password = request.data.get('newPassword') or ''
-    try:
-        validate_password(password, user)
-    except ValidationError as e:
-        return error(' '.join(e.messages))
-    user.set_password(password)
-    user.save(update_fields=['password'])
-    return Response(status=status.HTTP_204_NO_CONTENT)
-
-
-@api_view(['POST'])
-@permission_classes([AllowAny])
-def claim_start(request):
-    """Emails a code to a user who was added by a coach or parent.
-    Always answers the same way, so it can't be used to find out who has an account."""
-    user = find_user(request.data.get('email'))
-    if user and not user.claimed and user.email:
-        send_code(user, VerificationCode.Purpose.CLAIM)
-    return Response({'detail': 'If that email belongs to an unclaimed account, a code is on its way.'})
-
-
-@api_view(['POST'])
-@permission_classes([AllowAny])
-def claim_finish(request):
-    data = request.data
-    user = find_user(data.get('email'))
-    if user is None or user.claimed or not user.email:
-        return error('That code is wrong or has expired.')
-    password = data.get('password') or ''
-    try:
-        validate_password(password, user)
-    except ValidationError as e:
-        return error(' '.join(e.messages))
-    with transaction.atomic():
-        if not use_code(user, VerificationCode.Purpose.CLAIM, data.get('code')):
-            return error('That code is wrong or has expired.')
-        user.set_password(password)
-        # The code arrived at this address, so the address is verified too.
-        user.email_verified = True
-        user.save()
-    return logged_in(user)
-
-
-@api_view(['POST'])
 def verify_email_start(request):
     user = request.user
     if not user.email:
         return error('Add an email address first.')
     if user.email_verified:
         return error('Your email is already verified.')
-    if not send_code(user, VerificationCode.Purpose.VERIFY_EMAIL):
+    if not send_code(user, VerificationCode.Purpose.VERIFY_EMAIL, triggered_by=user):
         return error('A code was sent less than a minute ago.', status.HTTP_429_TOO_MANY_REQUESTS)
     return Response({'detail': f'Code sent to {user.email}.'})
 
@@ -258,7 +269,7 @@ def youth_create(request):
     if user.type not in (User.Type.COACH, User.Type.PARENT):
         return error('Only coaches and parents can add youth players.', status.HTTP_403_FORBIDDEN)
     youth = User(type=User.Type.YOUTH, created_by=user)
-    # They can't log in until a parent sends them a login link, or they claim the account.
+    # They log in with a login link from a parent, or with a code to their own email or phone.
     youth.set_unusable_password()
     try:
         invite_parent = apply_profile(youth, request.data, user)
@@ -348,3 +359,43 @@ def parent_invite_page(request, token):
     return render(
         request, 'accounts/parent_invite.html', {'app_url': f'{settings.APP_INVITE_URL}?{query}', 'web_url': web_url}
     )
+
+
+# Photos are shrunk on the phone or in the browser before upload; this is a ceiling, not a target.
+MAX_PHOTO_BYTES = 300 * 1024
+PHOTO_TYPES = {b'\xff\xd8\xff': 'image/jpeg', b'\x89PNG\r\n\x1a\n': 'image/png'}
+
+
+@api_view(['GET', 'PUT', 'DELETE'])
+def photo(request):
+    """GET {photo}: your profile picture as a data URI, or null. PUT {photo} sets it from a JPEG or PNG data
+    URI or plain base64. DELETE removes it. ?userId= does the same for a youth player you coach or parent."""
+    user = request.user
+    user_id = request.query_params.get('userId')
+    if user_id is not None:
+        user = User.objects.filter(
+            pk=int(user_id) if user_id.isdigit() else 0,
+            type=User.Type.YOUTH,
+            manager_links__manager=request.user,
+            manager_links__deleted=False,
+        ).first()
+        if user is None:
+            return error('No such player.', status.HTTP_404_NOT_FOUND)
+    if request.method == 'PUT':
+        text = request.data.get('photo')
+        if not isinstance(text, str):
+            return error('Send the photo as base64.')
+        try:
+            data = base64.b64decode(text.split(',', 1)[-1], validate=True)
+        except (binascii.Error, ValueError):
+            return error('Send the photo as base64.')
+        content_type = next((t for magic, t in PHOTO_TYPES.items() if data.startswith(magic)), None)
+        if content_type is None:
+            return error('The photo has to be a JPEG or PNG.')
+        if len(data) > MAX_PHOTO_BYTES:
+            return error('That photo is too big.')
+        ProfilePhoto.objects.update_or_create(user=user, defaults={'image': data, 'content_type': content_type})
+    elif request.method == 'DELETE':
+        ProfilePhoto.objects.filter(user=user).delete()
+    found = ProfilePhoto.objects.filter(user=user).first()
+    return Response({'photo': found.data_uri() if found else None})

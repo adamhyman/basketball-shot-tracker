@@ -1,6 +1,6 @@
 import Svg, { Rect, Circle, Line, Path } from 'react-native-svg';
 
-export type Tab = 'shots' | 'stats' | 'heat' | 'practice' | 'practiceCharts' | 'nbaLive' | 'settings';
+export type Tab = 'shots' | 'stats' | 'heat' | 'practice' | 'practiceCharts' | 'nbaLive' | 'account' | 'settings';
 
 const HEAT_ICON_OPACITY = [0.4, 0.6, 1, 0.4, 1, 0.8, 0.6, 0.8, 0.4];
 
@@ -56,6 +56,12 @@ export function TabIcon({ tab, color }: { tab: Tab; color: string }) {
           <Line x1={9} y1={21} x2={15} y2={21} {...stroke} />
           <Line x1={12} y1={17} x2={12} y2={21} {...stroke} />
           <Circle cx={12} cy={11} r={2.5} fill={color} />
+        </>
+      )}
+      {tab === 'account' && (
+        <>
+          <Circle cx={12} cy={8} r={4} {...stroke} />
+          <Path d="M4 21 C4 16 7.5 14 12 14 C16.5 14 20 16 20 21" {...stroke} />
         </>
       )}
       {tab === 'settings' && (

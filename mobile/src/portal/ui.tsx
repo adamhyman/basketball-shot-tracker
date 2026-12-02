@@ -1,6 +1,7 @@
 // Small building blocks for the website's forms and cards.
 import { type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, Text, TextInput, View, type TextInputProps } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 
 import { useTheme } from '../theme';
 
@@ -113,8 +114,20 @@ export function Choice<T extends string>({
 }
 
 export function copy(text: string) {
+  if (Platform.OS !== 'web') return Clipboard.setStringAsync(text).catch(() => false);
   return navigator.clipboard?.writeText(text).then(
     () => true,
     () => false,
   ) ?? Promise.resolve(false);
+}
+
+// Asks before something can't be undone. Phones have no window.confirm, so they get an alert with buttons.
+export function confirm(message: string, action = 'OK') {
+  if (Platform.OS === 'web') return Promise.resolve(window.confirm(message));
+  return new Promise<boolean>((resolve) =>
+    Alert.alert('Are you sure?', message, [
+      { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+      { text: action, style: 'destructive', onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) }),
+  );
 }

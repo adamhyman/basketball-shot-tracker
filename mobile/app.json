@@ -7,7 +7,15 @@
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "plugins": [
-      "expo-status-bar"
+      "expo-status-bar",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Shot Tracker uses your photos so you can choose a profile picture.",
+          "cameraPermission": "Shot Tracker uses the camera so you can take a profile picture.",
+          "microphonePermission": false
+        }
+      ]
     ]
   }
 }

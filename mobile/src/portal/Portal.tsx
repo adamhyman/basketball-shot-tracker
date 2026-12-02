@@ -5,11 +5,12 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { DARK_THEME, LIGHT_THEME, ThemeContext } from '../theme';
-import { api, loadToken, saveToken, whenSignedOut, type ApiUser } from './api';
+import { api, restoreSession, saveToken, whenSignedOut, type ApiUser } from './api';
 import { AccountScreen } from './AccountScreen';
 import { AuthScreen } from './AuthScreen';
 import { AvailabilityScreen } from './AvailabilityScreen';
 import { Dashboard } from './Dashboard';
+import { EventScreen } from './EventScreen';
 import { InviteScreen } from './InviteScreen';
 import { APP_NAME, BRAND_NAME, LEGAL_PATHS, LegalScreen, legalPageFromUrl, type LegalPage } from './LegalScreen';
 import { Button } from './ui';
@@ -22,6 +23,13 @@ function inviteTokenFromUrl() {
   return new URLSearchParams(window.location.search).get('token');
 }
 
+// An event's sign-up link: /events/123.
+function eventIdFromUrl() {
+  if (typeof window === 'undefined') return null;
+  const m = window.location.pathname.match(/^\/events\/(\d+)\/?$/);
+  return m ? Number(m[1]) : null;
+}
+
 export default function Portal() {
   const theme = useColorScheme() === 'dark' ? DARK_THEME : LIGHT_THEME;
   const { t } = theme;
@@ -30,10 +38,14 @@ export default function Portal() {
   const [inviteToken, setInviteToken] = useState(inviteTokenFromUrl);
   const [view, setView] = useState<Section>('players');
   const [legalPage, setLegalPage] = useState<LegalPage | null>(legalPageFromUrl);
+  const [eventId, setEventId] = useState<number | null>(eventIdFromUrl);
 
   // The legal pages have their own addresses, so they can be linked to and the back button works.
   useEffect(() => {
-    const onPop = () => setLegalPage(legalPageFromUrl());
+    const onPop = () => {
+      setLegalPage(legalPageFromUrl());
+      setEventId(eventIdFromUrl());
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -41,26 +53,21 @@ export default function Portal() {
   const goTo = (path: string) => {
     window.history.pushState(null, '', path);
     setLegalPage(legalPageFromUrl());
+    setEventId(eventIdFromUrl());
     window.scrollTo?.(0, 0);
   };
 
   const show = (next: Section) => {
-    if (legalPage) goTo('/');
+    if (legalPage || eventId) goTo('/');
     setView(next);
   };
 
   useEffect(() => {
     whenSignedOut(() => setUser(null));
-    (async () => {
-      if (await loadToken()) {
-        try {
-          setUser(await api.me());
-        } catch {
-          // A rejected token is cleared by the API client; otherwise the server is unreachable, so log in again.
-        }
-      }
+    restoreSession().then((u) => {
+      setUser(u);
       setReady(true);
-    })();
+    });
   }, []);
 
   useEffect(() => {
@@ -83,6 +90,7 @@ export default function Portal() {
   let page;
   if (legalPage) page = <LegalScreen page={legalPage} />;
   else if (!ready) page = <ActivityIndicator size="large" style={{ marginTop: 48 }} />;
+  else if (eventId) page = <EventScreen eventId={eventId} user={user} onSignedIn={setUser} />;
   else if (inviteToken) page = <InviteScreen token={inviteToken} user={user} onSignedIn={setUser} onDone={inviteDone} />;
   else if (!user) page = <AuthScreen onSignedIn={setUser} />;
   else if (view === 'account') page = <AccountScreen user={user} onUserChanged={setUser} />;
@@ -93,14 +101,14 @@ export default function Portal() {
     <Pressable
       onPress={() => show(key)}
       accessibilityRole="link"
-      accessibilityState={{ selected: !legalPage && view === key }}
+      accessibilityState={{ selected: !legalPage && !eventId && view === key }}
       style={{
         paddingVertical: 6,
         borderBottomWidth: 2,
-        borderBottomColor: !legalPage && view === key ? t.accent : 'transparent',
+        borderBottomColor: !legalPage && !eventId && view === key ? t.accent : 'transparent',
       }}
     >
-      <Text style={{ color: !legalPage && view === key ? t.heading : t.mutedStrong, fontWeight: '600' }}>{label}</Text>
+      <Text style={{ color: !legalPage && !eventId && view === key ? t.heading : t.mutedStrong, fontWeight: '600' }}>{label}</Text>
     </Pressable>
   );
 

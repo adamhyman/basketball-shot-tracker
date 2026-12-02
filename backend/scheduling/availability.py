@@ -9,7 +9,7 @@ from .models import CoachAvailability, CoachEvent, DateOverride
 DAY_MINUTES = 24 * 60
 STEP = 15  # times are on quarter hours
 
-BAD_RANGES = 'Times must be a list of [start, end] or [start, end, locationId].'
+BAD_RANGES = 'Times must be a list of [start, end] or [start, end, [locationId, ...]].'
 
 
 def is_int(value):
@@ -23,9 +23,21 @@ def check_times(start, end):
         raise ValueError('Times must be on the quarter hour.')
 
 
+def normalize_places(value, location_ids):
+    """Sorted location ids from a list of them, or from one id as older clients send. None for any location."""
+    if value is None or value == []:
+        return None
+    ids = [value] if is_int(value) else value
+    if not isinstance(ids, list) or not all(is_int(i) for i in ids):
+        raise ValueError(BAD_RANGES)
+    if not set(ids) <= location_ids:
+        raise ValueError('Unknown location.')
+    return sorted(set(ids))
+
+
 def normalize_ranges(value, location_ids=frozenset()):
-    """Sorted, merged ranges in minutes, each [start, end] or [start, end, locationId].
-    location_ids are the coach's locations. Raises ValueError with a message for people."""
+    """Sorted, merged ranges in minutes, each [start, end] or [start, end, [locationId, ...]]: available at
+    any of those locations. location_ids are the coach's locations. Raises ValueError with a message for people."""
     if not isinstance(value, list) or len(value) > 96:
         raise ValueError(BAD_RANGES)
     ranges = []
@@ -33,20 +45,18 @@ def normalize_ranges(value, location_ids=frozenset()):
         if not isinstance(item, list) or len(item) not in (2, 3) or not is_int(item[0]) or not is_int(item[1]):
             raise ValueError(BAD_RANGES)
         start, end = item[0], item[1]
-        location = item[2] if len(item) == 3 else None
-        if location is not None and (not is_int(location) or location not in location_ids):
-            raise ValueError('Unknown location.')
+        places = normalize_places(item[2] if len(item) == 3 else None, location_ids)
         check_times(start, end)
-        ranges.append((start, end, location))
+        ranges.append((start, end, places))
     merged = []
-    for start, end, location in sorted(ranges, key=lambda r: (r[0], r[1])):
+    for start, end, places in sorted(ranges, key=lambda r: (r[0], r[1])):
         last = merged[-1] if merged else None
-        if last and start <= last[1] and location == last[2]:
+        if last and start <= last[1] and places == last[2]:
             last[1] = max(last[1], end)
         elif last and start < last[1]:
             raise ValueError("Times at different locations can't overlap.")
         else:
-            merged.append([start, end, location])
+            merged.append([start, end, places])
     return [r if r[2] is not None else r[:2] for r in merged]
 
 
@@ -64,7 +74,14 @@ def normalize_days_off(value):
 
 
 def without_location(ranges, location_id):
-    return [r for r in ranges if len(r) < 3 or r[2] != location_id]
+    """The ranges with this location taken off. Times that were only there are removed."""
+    result = []
+    for r in ranges:
+        if len(r) < 3:
+            result.append(r)
+        elif rest := [p for p in r[2] if p != location_id]:
+            result.append([r[0], r[1], rest])
+    return result
 
 
 def subtract(ranges, busy):

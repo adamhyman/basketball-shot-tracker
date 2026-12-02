@@ -9,7 +9,6 @@ and accepts, which links their account to the youth as a parent.
 import secrets
 from datetime import timedelta
 
-from django.core.mail import send_mail
 from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
@@ -17,7 +16,8 @@ from django.utils import timezone
 from sync.models import next_version
 
 from .login_links import hash_token
-from .models import Link, ParentInvite, User
+from .mail import send
+from .models import Link, ParentInvite, SentEmail, User
 
 LIFETIME = timedelta(days=30)
 RESEND_WAIT = timedelta(seconds=60)
@@ -74,7 +74,7 @@ def email_invite(request, youth, invited_by):
         return False
     subject, body = invite_message(youth, invited_by, invite_url(request, created[0]), has_account(email=email))
     # Sent after commit, so a sync that fails doesn't leave an email out for an invite that doesn't exist.
-    transaction.on_commit(lambda: send_mail(subject, body, None, [email]))
+    transaction.on_commit(lambda: send(subject, body, email, SentEmail.Type.PARENT_INVITE, invited_by))
     return True
 
 

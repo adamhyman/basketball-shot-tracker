@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { Linking, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
-import { ageOn, api, ApiError, fullName, showDate, toIsoDate, type ApiLink, type ApiUser, type SyncData } from './api';
-import { Button, Card, copy, Field, Message } from './ui';
+import { ageOn, api, ApiError, fullName, showDate, toIsoDate, typeDate, type ApiLink, type ApiUser, type SyncData } from './api';
+import { ProfilePhoto } from './ProfilePhoto';
+import { Button, Card, confirm, copy, Field, Message } from './ui';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
@@ -75,7 +76,7 @@ export function YouthForm({
         <Field
           label="Date of birth"
           value={birthDate}
-          onChangeText={setBirthDate}
+          onChangeText={(text) => setBirthDate(typeDate(text))}
           placeholder="MM/DD/YYYY"
           inputMode="numeric"
           hint="At 14 they can switch to their own adult account."
@@ -156,8 +157,8 @@ export function ManageYouth({
       setLoginUrl((await api.loginLink(youth.id)).url);
     });
 
-  const remove = () => {
-    if (typeof window !== 'undefined' && !window.confirm(`Remove ${fullName(youth)} from your players? Their stats are kept.`)) return;
+  const remove = async () => {
+    if (!(await confirm(`Remove ${fullName(youth)} from your players? Their stats are kept.`, 'Remove'))) return;
     run('remove', async () => {
       const res = await api.save({ links: [{ id: link.id, deleted: true, updatedAt: Date.now() }] });
       onChanged(res.changes);
@@ -175,6 +176,7 @@ export function ManageYouth({
       {note && <Message text={note.text} kind={note.kind} />}
 
       <Text style={[sectionTitle, { marginTop: 0 }]}>Profile</Text>
+      <ProfilePhoto user={youth} managed />
       {editing ? (
         <YouthForm
           youth={youth}

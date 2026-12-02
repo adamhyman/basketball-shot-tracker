@@ -8,6 +8,7 @@ Django API that stores the shot tracker's data. The app keeps working offline an
 cd backend
 uv run manage.py migrate
 uv run manage.py createsuperuser        # optional, for /admin/
+uv run manage.py ensure_test_user       # optional: an account that logs in with q / q (development only)
 uv run manage.py runserver 0.0.0.0:8000 # 0.0.0.0 so your phone can reach it over Wi-Fi
 uv run manage.py test
 ```

@@ -1,3 +1,4 @@
+import base64
 import re
 
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
@@ -42,8 +43,10 @@ class UserManager(BaseUserManager):
     use_in_migrations = True
 
     def create_user(self, email=None, password=None, **fields):
+        # People log in with codes, not passwords; only admins use one, for the Django admin.
+        # Anyone given a password made their own account, so it counts as claimed.
+        fields.setdefault('claimed', password is not None)
         user = self.model(email=normalize_email(email), **fields)
-        # Without a password the user can't log in until they claim the account.
         user.set_password(password)
         user.save()
         return user
@@ -74,6 +77,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     # Required for youth, and set by their coach or parent. At 14 a youth may switch to an adult account.
     birth_date = models.DateField(null=True, blank=True)
     created_by = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    # True once the person runs the account themselves: they signed up, or logged in with a code. Until then,
+    # the coach or parent who added them manages it. A login link from a parent doesn't count.
+    claimed = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     date_joined = models.DateTimeField(default=timezone.now)
@@ -101,11 +107,6 @@ class User(AbstractBaseUser, PermissionsMixin):
         today = timezone.localdate()
         had_birthday = (today.month, today.day) >= (self.birth_date.month, self.birth_date.day)
         return today.year - self.birth_date.year - (0 if had_birthday else 1)
-
-    @property
-    def claimed(self):
-        """False for users added by a coach or parent who haven't set a password yet."""
-        return self.has_usable_password()
 
     def save(self, *args, **kwargs):
         # Every change goes out to the phones that can see this user.
@@ -177,12 +178,13 @@ class Link(SyncedModel):
 class VerificationCode(models.Model):
     class Purpose(models.TextChoices):
         VERIFY_EMAIL = 'verify_email'
-        CLAIM = 'claim'
+        LOGIN = 'login'
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
     purpose = models.CharField(max_length=20, choices=Purpose.choices)
-    # The address the code went to, so changing the email makes the code useless.
-    email = models.EmailField()
+    # Where the code went, an email or a phone, so changing it makes the code useless.
+    email = models.EmailField(blank=True)
+    phone = models.CharField(max_length=16, blank=True)
     code_hash = models.CharField(max_length=128)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
@@ -218,3 +220,58 @@ class ParentInvite(models.Model):
 
     def __str__(self):
         return f'Invite to {self.email or self.phone} for {self.youth}'
+
+
+class ProfilePhoto(models.Model):
+    """A user's profile picture: a small JPEG or PNG, kept in the database since the server's disk isn't kept
+    between deploys. Only its owner gets it, so photos of kids can't be looked up by id."""
+
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='photo')
+    image = models.BinaryField()
+    content_type = models.CharField(max_length=20)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'Photo of {self.user}'
+
+    def data_uri(self):
+        return f'data:{self.content_type};base64,{base64.b64encode(bytes(self.image)).decode()}'
+
+
+class SentEmail(models.Model):
+    """Every email the server sends, or tried to send, recorded by the backends in accounts.mail."""
+
+    class Type(models.TextChoices):
+        VERIFY_EMAIL = 'verify_email', 'Verify email'
+        LOGIN_CODE = 'login_code', 'Login code'
+        # From before login codes, when added players claimed their account with a code and a password.
+        CLAIM_ACCOUNT = 'claim_account', 'Claim account'
+        PARENT_INVITE = 'parent_invite', 'Parent invite'
+        # Anything sent without saying what it is, like Django's own emails.
+        OTHER = 'other', 'Other'
+
+    class Status(models.TextChoices):
+        SENT = 'sent', 'Sent'
+        # While developing, emails are only printed in the runserver terminal.
+        PRINTED = 'printed', 'Printed (not sent)'
+        FAILED = 'failed', 'Failed'
+
+    to = models.TextField()
+    from_email = models.CharField(max_length=254)
+    subject = models.CharField(max_length=998)
+    body = models.TextField()
+    # The HTML version, for emails that have one.
+    html = models.TextField(blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices)
+    email_type = models.CharField(max_length=20, choices=Type.choices, default=Type.OTHER)
+    # The account whose action sent it, for analytics and to spot abuse. Empty when the system sent it on its
+    # own, or for someone not logged in (like asking for a code to claim an account).
+    triggered_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    error = models.TextField(blank=True)
+    sent_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-sent_at']
+
+    def __str__(self):
+        return f'{self.subject} to {self.to}'

@@ -1,13 +1,19 @@
+import base64
+import io
 import re
 import time
 from datetime import timedelta
 
+from unittest.mock import patch
+
 from django.core import mail
+from django.core.cache import cache
+from django.core.mail import send_mail
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Link, LoginLink, ParentInvite, User
+from .models import Link, LoginLink, ParentInvite, SentEmail, User, VerificationCode
 
 PASSWORD = 'free-throw-line-15'
 
@@ -21,58 +27,100 @@ class RegisterAndLoginTests(TestCase):
         self.client = APIClient()
 
     def register(self, **data):
-        body = {'firstName': 'Sam', 'lastName': 'Lee', 'type': 'player', 'password': PASSWORD} | data
+        body = {'firstName': 'Sam', 'lastName': 'Lee', 'type': 'player'} | data
         return self.client.post('/api/auth/register/', body, format='json')
 
-    def test_register_with_email_sends_a_verification_code(self):
+    def log_in(self, identifier, code=None):
+        """Asks for a code for identifier and logs in with it (or with code, if given)."""
+        self.client.post('/api/auth/code/', {'identifier': identifier}, format='json')
+        return self.client.post('/api/auth/code/verify/', {'identifier': identifier, 'code': code or emailed_code()}, format='json')
+
+    def test_register_sends_a_login_code_and_the_code_logs_in(self):
         res = self.register(email='Sam@Example.com')
         self.assertEqual(res.status_code, 201)
-        self.assertEqual(res.data['user']['email'], 'sam@example.com')
-        self.assertFalse(res.data['user']['emailVerified'])
+        self.assertEqual(res.data['identifier'], 'sam@example.com')
+        self.assertNotIn('token', res.data)
+        self.assertEqual(mail.outbox[-1].subject, 'Your Shot Tracker login code')
+        res = self.client.post('/api/auth/code/verify/', {'identifier': 'sam@example.com', 'code': emailed_code()}, format='json')
+        self.assertEqual(res.status_code, 200)
         self.assertTrue(res.data['token'])
-        self.assertEqual(len(mail.outbox), 1)
+        # The code arrived, so the email is verified.
+        self.assertTrue(res.data['user']['emailVerified'])
+        self.assertTrue(res.data['user']['claimed'])
 
     def test_register_needs_email_or_phone_and_a_known_type(self):
         self.assertEqual(self.register().status_code, 400)
         self.assertEqual(self.register(email='a@example.com', type='referee').status_code, 400)
 
-    def test_register_rejects_weak_password(self):
-        self.assertEqual(self.register(email='a@example.com', password='123').status_code, 400)
-
-    def test_login_with_email_or_any_phone_format(self):
+    def test_log_in_with_a_code(self):
         self.register(email='sam@example.com', phone='(555) 123-4567')
-        for identifier in ['SAM@example.com', '555-123-4567', '+1 555 123 4567']:
-            res = self.client.post('/api/auth/login/', {'identifier': identifier, 'password': PASSWORD}, format='json')
-            self.assertEqual(res.status_code, 200, identifier)
-            self.assertEqual(res.data['user']['phone'], '+15551234567')
+        res = self.log_in('SAM@example.com')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['user']['phone'], '+15551234567')
 
-    def test_login_with_wrong_password(self):
+    @override_settings(DEBUG=True, TWILIO_ACCOUNT_SID='')
+    def test_phone_codes_are_texted(self):
+        texts = io.StringIO()
+        # While developing, texts are printed.
+        with patch('sys.stdout', texts):
+            self.register(phone='(555) 123-4567')
+        code = re.search(r'\b(\d{6})\b', texts.getvalue()).group(1)
+        res = self.client.post('/api/auth/code/verify/', {'identifier': '555-123-4567', 'code': code}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.data['user']['phoneVerified'])
+
+    @override_settings(DEBUG=False, TWILIO_ACCOUNT_SID='')
+    def test_no_phone_codes_without_texting(self):
+        self.assertEqual(self.register(phone='555-123-4567').status_code, 400)
+        res = self.client.post('/api/auth/code/', {'identifier': '555-123-4567'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('email', res.data['error'])
+
+    def test_wrong_code(self):
         self.register(email='sam@example.com')
-        res = self.client.post('/api/auth/login/', {'identifier': 'sam@example.com', 'password': 'nope'}, format='json')
+        code = emailed_code()
+        res = self.client.post('/api/auth/code/verify/', {'identifier': 'sam@example.com', 'code': 'nope'}, format='json')
         self.assertEqual(res.status_code, 401)
+        # A code only works for its own account.
+        self.register(email='other@example.com')
+        res = self.client.post('/api/auth/code/verify/', {'identifier': 'other@example.com', 'code': code}, format='json')
+        self.assertEqual(res.status_code, 401)
+
+    def test_a_code_works_once_and_not_after_five_wrong_tries(self):
+        self.register(email='sam@example.com')
+        code = emailed_code()
+        wrong = '111111' if code != '111111' else '222222'
+        for _ in range(5):
+            self.client.post('/api/auth/code/verify/', {'identifier': 'sam@example.com', 'code': wrong}, format='json')
+        res = self.client.post('/api/auth/code/verify/', {'identifier': 'sam@example.com', 'code': code}, format='json')
+        self.assertEqual(res.status_code, 401)
+
+    def test_asking_for_a_code_says_the_same_for_unknown_accounts(self):
+        self.register(email='sam@example.com')
+        mail.outbox.clear()
+        VerificationCode.objects.all().delete()
+        known = self.client.post('/api/auth/code/', {'identifier': 'sam@example.com'}, format='json')
+        unknown = self.client.post('/api/auth/code/', {'identifier': 'nobody@example.com'}, format='json')
+        self.assertEqual((known.status_code, unknown.status_code), (200, 200))
+        self.assertEqual(known.data['detail'].replace('sam', 'X'), unknown.data['detail'].replace('nobody', 'X'))
+        self.assertEqual(len(mail.outbox), 1)
+
+    @override_settings(LOGIN_CODE_RATE='2/hour')
+    def test_one_address_cant_ask_for_too_many_codes(self):
+        cache.clear()
+        statuses = [self.client.post('/api/auth/code/', {'identifier': f'{i}@example.com'}, format='json').status_code for i in range(3)]
+        self.assertEqual(statuses, [200, 200, 429])
+        cache.clear()
 
     def test_duplicate_email_is_refused(self):
         self.register(email='sam@example.com')
         self.assertEqual(self.register(email='sam@example.com').status_code, 409)
 
-    def test_change_password(self):
-        token = self.register(email='sam@example.com').data['token']
-        self.client.credentials(HTTP_AUTHORIZATION=f'Token {token}')
-        new = 'corner-three-22'
-        res = self.client.post('/api/auth/password/', {'currentPassword': 'nope', 'newPassword': new}, format='json')
-        self.assertEqual(res.status_code, 400)
-        res = self.client.post('/api/auth/password/', {'currentPassword': PASSWORD, 'newPassword': '123'}, format='json')
-        self.assertEqual(res.status_code, 400)
-        res = self.client.post('/api/auth/password/', {'currentPassword': PASSWORD, 'newPassword': new}, format='json')
-        self.assertEqual(res.status_code, 204)
-        self.assertEqual(self.client.get('/api/auth/me/').status_code, 200)
-        login = APIClient().post('/api/auth/login/', {'identifier': 'sam@example.com', 'password': new}, format='json')
-        self.assertEqual(login.status_code, 200)
-
     def test_edit_own_profile_by_syncing(self):
-        res = self.register(email='sam@example.com')
-        self.client.credentials(HTTP_AUTHORIZATION=f'Token {res.data["token"]}')
+        self.register(email='sam@example.com')
+        res = self.log_in('sam@example.com')
         me = res.data['user']
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {res.data["token"]}')
         record = {'id': me['id'], 'type': 'player', 'firstName': 'Samuel', 'lastName': 'Lee',
                   'email': 'new@example.com', 'phone': '555-765-4321', 'updatedAt': T}
         res = self.client.post('/api/sync/', {'cursor': 0, 'changes': {'users': [record]}}, format='json')
@@ -82,22 +130,31 @@ class RegisterAndLoginTests(TestCase):
         self.assertFalse(me['emailVerified'])
 
     def test_me_and_logout(self):
-        token = self.register(email='sam@example.com').data['token']
+        self.register(email='sam@example.com')
+        token = self.log_in('sam@example.com').data['token']
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {token}')
         self.assertEqual(self.client.get('/api/auth/me/').data['firstName'], 'Sam')
         self.assertEqual(self.client.post('/api/auth/logout/').status_code, 204)
         self.assertEqual(self.client.get('/api/auth/me/').status_code, 401)
 
+    @override_settings(DEBUG=True)
+    def test_test_account_logs_in_with_a_fixed_code_while_developing(self):
+        User.objects.create(email='q', type='coach')
+        res = self.client.post('/api/auth/code/verify/', {'identifier': 'q', 'code': '000000'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        with override_settings(DEBUG=False):
+            res = self.client.post('/api/auth/code/verify/', {'identifier': 'q', 'code': '000000'}, format='json')
+            self.assertEqual(res.status_code, 401)
+
 
 class VerifyEmailTests(TestCase):
+    """For a changed email: logging in with a code verifies the address the code went to."""
+
     def setUp(self):
+        self.user = User.objects.create_user('sam@example.com', type='coach', claimed=True)
         self.client = APIClient()
-        res = self.client.post(
-            '/api/auth/register/',
-            {'firstName': 'Sam', 'type': 'coach', 'email': 'sam@example.com', 'password': PASSWORD},
-            format='json',
-        )
-        self.client.credentials(HTTP_AUTHORIZATION=f'Token {res.data["token"]}')
+        self.client.force_authenticate(self.user)
+        self.client.post('/api/auth/verify-email/start/')
 
     def test_right_code_verifies_once(self):
         code = emailed_code()
@@ -117,45 +174,24 @@ class VerifyEmailTests(TestCase):
         self.assertEqual(self.client.post('/api/auth/verify-email/start/').status_code, 429)
 
 
-class ClaimTests(TestCase):
+class AddedPlayerTests(TestCase):
+    """Someone a coach or parent added logs in with a code to their own email, and runs the account from then on."""
+
     def setUp(self):
         self.client = APIClient()
         coach = User.objects.create_user('coach@example.com', PASSWORD, type='coach')
-        # Added by the coach, with no password yet.
         self.player = User.objects.create_user('kid@example.com', None, first_name='Kid', created_by=coach)
 
-    def test_unclaimed_user_cant_log_in_or_register(self):
-        res = self.client.post('/api/auth/login/', {'identifier': 'kid@example.com', 'password': ''}, format='json')
-        self.assertEqual(res.status_code, 401)
-        res = self.client.post(
-            '/api/auth/register/',
-            {'type': 'player', 'email': 'kid@example.com', 'password': PASSWORD},
-            format='json',
-        )
+    def test_added_player_cant_register_but_logs_in_with_a_code(self):
+        res = self.client.post('/api/auth/register/', {'type': 'player', 'email': 'kid@example.com'}, format='json')
         self.assertEqual(res.status_code, 409)
-        self.assertIn('Claim', res.data['error'])
-
-    def test_claim_sets_password_and_verifies_email(self):
-        self.client.post('/api/auth/claim/start/', {'email': 'kid@example.com'}, format='json')
-        res = self.client.post(
-            '/api/auth/claim/finish/',
-            {'email': 'kid@example.com', 'code': emailed_code(), 'password': PASSWORD},
-            format='json',
-        )
-        self.assertEqual(res.status_code, 200)
+        self.assertIn('Log in with a code', res.data['error'])
+        self.assertFalse(self.player.claimed)
+        self.client.post('/api/auth/code/', {'identifier': 'kid@example.com'}, format='json')
+        res = self.client.post('/api/auth/code/verify/', {'identifier': 'kid@example.com', 'code': emailed_code()}, format='json')
         self.assertEqual(res.data['user']['id'], self.player.id)
         self.assertTrue(res.data['user']['claimed'])
         self.assertTrue(res.data['user']['emailVerified'])
-
-    def test_claim_start_says_the_same_for_unknown_emails(self):
-        known = self.client.post('/api/auth/claim/start/', {'email': 'kid@example.com'}, format='json')
-        unknown = self.client.post('/api/auth/claim/start/', {'email': 'nobody@example.com'}, format='json')
-        self.assertEqual(known.data, unknown.data)
-        self.assertEqual(len(mail.outbox), 1)
-
-    def test_claimed_account_cant_be_claimed_again(self):
-        self.client.post('/api/auth/claim/start/', {'email': 'coach@example.com'}, format='json')
-        self.assertEqual(len(mail.outbox), 0)
 
 
 class AdminTests(TestCase):
@@ -345,10 +381,9 @@ class YouthAndParentInviteTests(TestCase):
         self.assertNotIn('email', info.data['youth'])
 
         # The parent signs up, then accepts.
-        res = APIClient().post('/api/auth/register/', {
-            'firstName': 'Mom', 'type': 'parent', 'email': 'mom@example.com', 'password': PASSWORD,
-        }, format='json')
-        mom = User.objects.get(pk=res.data['user']['id'])
+        res = APIClient().post('/api/auth/register/', {'firstName': 'Mom', 'type': 'parent', 'email': 'mom@example.com'}, format='json')
+        self.assertEqual(res.status_code, 201)
+        mom = User.objects.get(email='mom@example.com')
         res = self.accept(mom, token)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data['youth']['id'], kid_id)
@@ -502,51 +537,131 @@ class AccountTypeTests(TestCase):
     def test_youth_switches_at_14_with_a_verified_email(self):
         User.objects.filter(pk=self.kid.pk).update(email_verified=True)
         self.kid.refresh_from_db()
-        # Logged in by a login link, so they set a password while switching.
-        self.assertEqual(self.switch(self.kid, type='player').status_code, 400)
-        res = self.switch(self.kid, type='player', password=PASSWORD)
+        res = self.switch(self.kid, type='player')
         self.assertEqual(res.status_code, 200)
         self.kid.refresh_from_db()
         self.assertEqual(self.kid.type, 'player')
-        self.assertTrue(self.kid.check_password(PASSWORD))
+        # They run the account now, and log in with codes to their email.
+        self.assertTrue(self.kid.claimed)
         self.assertIsNone(self.kid.parent_email)
         # Their parent is still linked.
         self.assertTrue(Link.objects.filter(manager=self.parent, member=self.kid, deleted=False).exists())
-        login = APIClient().post('/api/auth/login/', {'identifier': 'kid@example.com', 'password': PASSWORD}, format='json')
-        self.assertEqual(login.status_code, 200)
 
     def test_youth_needs_a_verified_email_or_phone(self):
-        res = self.switch(self.kid, type='player', password=PASSWORD)
+        res = self.switch(self.kid, type='player')
         self.assertEqual(res.status_code, 403)
         self.assertIn('Verify', res.data['error'])
         User.objects.filter(pk=self.kid.pk).update(phone='+15551234567', phone_verified=True)
         self.kid.refresh_from_db()
-        self.assertEqual(self.switch(self.kid, type='coach', password=PASSWORD).status_code, 200)
+        self.assertEqual(self.switch(self.kid, type='coach').status_code, 200)
 
     def test_youth_under_14_cant_switch(self):
         User.objects.filter(pk=self.kid.pk).update(email_verified=True, birth_date=years_ago(14, days=-1))
         self.kid.refresh_from_db()
         self.assertEqual(self.kid.age, 13)
-        res = self.switch(self.kid, type='player', password=PASSWORD)
+        res = self.switch(self.kid, type='player')
         self.assertEqual(res.status_code, 403)
         self.assertEqual(User.objects.get(pk=self.kid.pk).type, 'youth')
-
-    def test_youth_with_a_password_doesnt_need_another(self):
-        User.objects.filter(pk=self.kid.pk).update(email_verified=True)
-        self.kid.refresh_from_db()
-        self.kid.set_password(PASSWORD)
-        self.kid.save()
-        self.assertEqual(self.switch(self.kid, type='parent').status_code, 200)
 
 
 class CorsTests(TestCase):
     @override_settings(CORS_ALLOW_ALL_ORIGINS=False, CORS_ALLOWED_ORIGINS=['https://web.example.com'])
     def test_website_can_call_the_api(self):
         res = self.client.options(
-            '/api/auth/login/', HTTP_ORIGIN='https://web.example.com', HTTP_ACCESS_CONTROL_REQUEST_METHOD='POST'
+            '/api/auth/code/', HTTP_ORIGIN='https://web.example.com', HTTP_ACCESS_CONTROL_REQUEST_METHOD='POST'
         )
         self.assertEqual(res['Access-Control-Allow-Origin'], 'https://web.example.com')
         res = self.client.options(
-            '/api/auth/login/', HTTP_ORIGIN='https://evil.example.com', HTTP_ACCESS_CONTROL_REQUEST_METHOD='POST'
+            '/api/auth/code/', HTTP_ORIGIN='https://evil.example.com', HTTP_ACCESS_CONTROL_REQUEST_METHOD='POST'
         )
         self.assertNotIn('Access-Control-Allow-Origin', res)
+
+
+class ProfilePhotoTests(TestCase):
+    PNG = base64.b64encode(b'\x89PNG\r\n\x1a\n' + b'\0' * 100).decode()
+
+    def setUp(self):
+        self.user = User.objects.create_user('pat@example.com', 'pw-12345678', type='parent')
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def test_set_get_and_remove(self):
+        self.assertEqual(self.client.get('/api/auth/photo/').data, {'photo': None})
+        res = self.client.put('/api/auth/photo/', {'photo': f'data:image/png;base64,{self.PNG}'}, format='json')
+        self.assertEqual(res.data['photo'], f'data:image/png;base64,{self.PNG}')
+        self.assertEqual(self.client.get('/api/auth/photo/').data['photo'], res.data['photo'])
+        self.assertEqual(self.client.delete('/api/auth/photo/').data, {'photo': None})
+
+    def test_only_your_own(self):
+        self.client.put('/api/auth/photo/', {'photo': self.PNG}, format='json')
+        other = APIClient()
+        other.force_authenticate(User.objects.create_user('x@example.com', 'pw-12345678'))
+        self.assertEqual(other.get('/api/auth/photo/').data, {'photo': None})
+        self.assertEqual(APIClient().get('/api/auth/photo/').status_code, 401)
+
+    def test_bad_photos_are_refused(self):
+        too_big = base64.b64encode(b'\xff\xd8\xff' + b'\0' * 400_000).decode()
+        for photo in [None, 'not base64!', base64.b64encode(b'GIF89a').decode(), too_big]:
+            res = self.client.put('/api/auth/photo/', {'photo': photo}, format='json')
+            self.assertEqual(res.status_code, 400, photo and photo[:20])
+
+    def test_parents_and_coaches_set_their_youth_players_photo(self):
+        kid = User.objects.create_user(type='youth', first_name='Kim')
+        Link.objects.create(manager=self.user, member=kid, role='parent', updated_at=timezone.now(), version=0)
+        url = f'/api/auth/photo/?userId={kid.id}'
+        self.assertEqual(self.client.put(url, {'photo': self.PNG}, format='json').status_code, 200)
+        self.assertEqual(self.client.get(url).data['photo'], f'data:image/png;base64,{self.PNG}')
+        # The kid sees it on their own account; the parent's own photo is separate.
+        kid_client = APIClient()
+        kid_client.force_authenticate(kid)
+        self.assertEqual(kid_client.get('/api/auth/photo/').data['photo'], f'data:image/png;base64,{self.PNG}')
+        self.assertEqual(self.client.get('/api/auth/photo/').data['photo'], None)
+        self.assertEqual(self.client.delete(url).data, {'photo': None})
+
+    def test_not_other_peoples_players(self):
+        kid = User.objects.create_user(type='youth', first_name='Kim')
+        adult = User.objects.create_user('a@example.com', 'pw-12345678')
+        for target in (kid, adult):
+            res = self.client.put(f'/api/auth/photo/?userId={target.id}', {'photo': self.PNG}, format='json')
+            self.assertEqual(res.status_code, 404)
+        self.assertEqual(self.client.get('/api/auth/photo/?userId=abc').status_code, 404)
+
+
+class SentEmailTests(TestCase):
+    def test_emails_are_saved(self):
+        stream = io.StringIO()
+        with override_settings(MAILERS={'default': {'BACKEND': 'accounts.mail.ConsoleBackend', 'OPTIONS': {'stream': stream}}}):
+            send_mail('Verify your email', 'Your code is 123456.', 'from@example.com', ['pat@example.com'])
+        email = SentEmail.objects.get()
+        self.assertEqual((email.to, email.subject, email.body, email.status), ('pat@example.com', 'Verify your email', 'Your code is 123456.', 'printed'))
+        self.assertIn('Verify your email', stream.getvalue())
+
+    def test_failures_are_saved_too(self):
+        # Nothing listens on port 1, so connecting fails.
+        smtp = {'BACKEND': 'accounts.mail.SmtpBackend', 'OPTIONS': {'host': '127.0.0.1', 'port': 1, 'timeout': 1}}
+        with override_settings(MAILERS={'default': smtp}), self.assertRaises(OSError):
+            send_mail('Hi', 'Body', 'from@example.com', ['pat@example.com'])
+        email = SentEmail.objects.get()
+        self.assertEqual(email.status, 'failed')
+        self.assertIn('Connection', email.error)
+
+    def test_each_email_says_what_it_is_and_who_caused_it(self):
+        recording = {'default': {'BACKEND': 'accounts.mail.ConsoleBackend', 'OPTIONS': {'stream': io.StringIO()}}}
+        client = APIClient()
+        with override_settings(MAILERS=recording), self.captureOnCommitCallbacks(execute=True):
+            body = {'firstName': 'Pat', 'lastName': 'Lee', 'type': 'parent', 'email': 'pat@example.com'}
+            client.post('/api/auth/register/', body, format='json')
+            parent = User.objects.get(email='pat@example.com')
+            client.force_authenticate(parent)
+            kid = {'firstName': 'Kim', 'lastName': 'Lee', 'birthDate': '2015-04-01', 'email': 'kim@example.com',
+                   'parentEmail': 'other-parent@example.com'}
+            self.assertEqual(client.post('/api/auth/youth/', kid, format='json').status_code, 201)
+            APIClient().post('/api/auth/code/', {'identifier': 'kim@example.com'}, format='json')
+        # The invite goes out once its transaction commits, so order by type rather than time.
+        sent = sorted((e.email_type, e.to, e.triggered_by or 0) for e in SentEmail.objects.all())
+        self.assertEqual(sent, [
+            # Asked for by someone not logged in.
+            ('login_code', 'kim@example.com', 0),
+            ('login_code', 'pat@example.com', parent),
+            ('parent_invite', 'other-parent@example.com', parent),
+        ])

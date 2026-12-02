@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { View, Text, Pressable, useColorScheme } from 'react-native';
+import { View, Text, Pressable, Linking, useColorScheme } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -26,6 +26,7 @@ import { ShotPracticeScreen } from './src/screens/ShotPracticeScreen';
 import { PracticeChartsScreen } from './src/screens/PracticeChartsScreen';
 import { NbaLiveScreen } from './src/screens/NbaLiveScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { AccountTabScreen } from './src/screens/AccountTabScreen';
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
@@ -39,6 +40,13 @@ const migrateShot = (s: Omit<Shot, 'result'> & { result: string }): Shot => ({
   result: s.result === 'missedRebound' || s.result === 'missedNoRebound' ? 'missed' : (s.result as ShotResult),
 });
 
+// A parent's login link opens the app at .../login?token=..., like shottracker://login?token=abc, or in Expo Go
+// exp://192.168.1.20:8081/--/login?token=abc.
+function loginTokenFrom(url: string | null | undefined) {
+  const m = url?.match(/\/login\/?\?(?:[^#]*&)?token=([^&#]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
 const TABS: [Tab, string][] = [
   ['shots', 'Shot Chart'],
   ['stats', 'Stats'],
@@ -46,6 +54,7 @@ const TABS: [Tab, string][] = [
   ['practice', 'Shot Practice'],
   ['practiceCharts', 'Practice Charts'],
   ['nbaLive', 'NBA Live'],
+  ['account', 'My account'],
   ['settings', 'Settings'],
 ];
 
@@ -70,6 +79,21 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('shots');
   const [loaded, setLoaded] = useState(false);
   const [savingBlocked, setSavingBlocked] = useState(false);
+  // A login link waiting to be used, and a count that starts the My account tab over for each new one.
+  const [loginLink, setLoginLink] = useState<{ token: string | null; count: number }>({ token: null, count: 0 });
+
+  useEffect(() => {
+    const open = (url: string | null | undefined) => {
+      const token = loginTokenFrom(url);
+      if (!token) return;
+      setLoginLink((prev) => ({ token, count: prev.count + 1 }));
+      setTab('account');
+    };
+    // Whether the link started the app or arrived while it was open.
+    Linking.getInitialURL().then(open, () => {});
+    const subscription = Linking.addEventListener('url', (e) => open(e.url));
+    return () => subscription.remove();
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -246,6 +270,13 @@ export default function App() {
                 />
               )}
               {tab === 'nbaLive' && <NbaLiveScreen />}
+              {tab === 'account' && (
+                <AccountTabScreen
+                  key={loginLink.count}
+                  loginToken={loginLink.token}
+                  onLoginTokenUsed={() => setLoginLink((prev) => ({ ...prev, token: null }))}
+                />
+              )}
               {tab === 'settings' && (
                 <SettingsScreen
                   players={players}

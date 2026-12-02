@@ -5,7 +5,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction
 from rest_framework import status
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from accounts.models import User
@@ -21,7 +22,7 @@ from .availability import (
     without_location,
 )
 from .holidays import HOLIDAYS, PART_OF, holiday_dates
-from .models import CoachEvent, CoachLocation, DateOverride
+from .models import CoachEvent, CoachLocation, DateOverride, EventSignup
 
 MAX_CALENDAR_DAYS = 93
 
@@ -210,7 +211,45 @@ def event_fields(request, data):
     found = CoachLocation.objects.filter(coach=request.user, pk=location_id if is_int(location_id) else 0, archived=False).first()
     if found is None:
         raise ValueError('Choose one of your locations.')
-    return {'title': title, 'description': description, 'date': day, 'start': start, 'end': end, 'location': found}
+    capacity = optional_count(data, 'capacity', 'The number of people')
+    reserved = optional_count(data, 'reserved', 'Reserved spots') or 0
+    if capacity is not None and reserved > capacity:
+        raise ValueError("Reserved spots can't be more than the number of people.")
+    min_age = optional_count(data, 'minAge', 'The youngest age')
+    max_age = optional_count(data, 'maxAge', 'The oldest age')
+    if min_age is not None and max_age is not None and min_age > max_age:
+        raise ValueError('The youngest age has to be at or below the oldest age.')
+    return {'title': title, 'description': description, 'date': day, 'start': start, 'end': end, 'location': found,
+            'capacity': capacity, 'reserved': reserved, 'min_age': min_age, 'max_age': max_age}
+
+
+def optional_count(data, field, label):
+    """A whole number from 0 to 999, or None when it's left off."""
+    value = data.get(field)
+    if value is None:
+        return None
+    if not is_int(value) or not 0 <= value <= 999:
+        raise ValueError(f'{label} must be a whole number from 0 to 999.')
+    return value
+
+
+def age_on(birth_date, day):
+    return day.year - birth_date.year - ((day.month, day.day) < (birth_date.month, birth_date.day))
+
+
+def ages_label(event):
+    if event.min_age is not None and event.max_age is not None:
+        return f'ages {event.min_age} to {event.max_age}'
+    return f'ages {event.min_age} and up' if event.min_age is not None else f'ages {event.max_age} and under'
+
+
+def fits_ages(event, age):
+    return (event.min_age is None or age >= event.min_age) and (event.max_age is None or age <= event.max_age)
+
+
+def coach_event_json(event):
+    signups = list(event.signups.select_related('person', 'signed_up_by'))
+    return event.to_json(taken=len(signups)) | {'signups': [s.to_json() for s in signups]}
 
 
 @api_view(['GET', 'POST'])
@@ -224,11 +263,11 @@ def events(request):
         except ValueError as e:
             return error(str(e))
         event = CoachEvent.objects.create(coach=request.user, **fields)
-        return Response(event.to_json(), status=status.HTTP_201_CREATED)
+        return Response(coach_event_json(event), status=status.HTTP_201_CREATED)
     start = parse_date(request.query_params.get('start')) or date.today()
     end = parse_date(request.query_params.get('end')) or start + timedelta(days=366)
     found = CoachEvent.objects.filter(coach=request.user, date__range=(start, end)).select_related('location')
-    return Response([event.to_json() for event in found])
+    return Response([coach_event_json(event) for event in found])
 
 
 @api_view(['PUT', 'DELETE'])
@@ -247,4 +286,88 @@ def event(request, event_id):
     for name, value in fields.items():
         setattr(found, name, value)
     found.save()
-    return Response(found.to_json())
+    return Response(coach_event_json(found))
+
+
+def signable_people(user):
+    """Who this user can sign up: themselves and the youth players they manage."""
+    youth = User.objects.filter(
+        manager_links__manager=user, manager_links__deleted=False, type=User.Type.YOUTH
+    ).order_by('first_name', 'last_name')
+    return [user, *youth]
+
+
+def event_page_json(event, user):
+    """What the event's sign-up page shows. With a user, also who they can sign up and whether they are."""
+    signups = {s.person_id: s.id for s in event.signups.all()}
+    data = event.to_json(taken=len(signups)) | {
+        'coachName': event.coach.full_name or 'Your coach',
+        'timezone': settings_for(event.coach).timezone,
+        'past': event.date < date.today(),
+    }
+    if user.is_authenticated:
+        data['people'] = [
+            {
+                'id': person.id,
+                'name': person.full_name or 'No name',
+                'isYou': person == user,
+                'age': age_on(person.birth_date, event.date) if person.birth_date else None,
+                'signupId': signups.get(person.id),
+            }
+            for person in signable_people(user)
+        ]
+    return data
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def event_page(request, event_id):
+    """The event as its sign-up link shows it. Anyone can see it; logging in adds who you can sign up."""
+    found = CoachEvent.objects.filter(pk=event_id).select_related('location', 'coach').first()
+    if found is None:
+        return error('No such event.', status.HTTP_404_NOT_FOUND)
+    return Response(event_page_json(found, request.user))
+
+
+@api_view(['POST'])
+def event_signups(request, event_id):
+    """POST {personId, confirmAge} signs up you or a youth player you manage. confirmAge is needed for an
+    event with ages when the person has no date of birth."""
+    with transaction.atomic():
+        # Locked, so two people can't both take the last spot.
+        found = CoachEvent.objects.select_for_update().filter(pk=event_id).first()
+        if found is None:
+            return error('No such event.', status.HTTP_404_NOT_FOUND)
+        person = next((p for p in signable_people(request.user) if p.id == request.data.get('personId')), None)
+        if person is None:
+            return error('You can only sign up yourself or players you manage.', status.HTTP_403_FORBIDDEN)
+        name = person.first_name or 'They'
+        if found.date < date.today():
+            return error('This event has already happened.')
+        if found.signups.filter(person=person).exists():
+            return error(f'{name} is already signed up.')
+        if found.min_age is not None or found.max_age is not None:
+            if person.birth_date:
+                age = age_on(person.birth_date, found.date)
+                if not fits_ages(found, age):
+                    return error(f"{name} will be {age}, and this event is for {ages_label(found)}.")
+            elif request.data.get('confirmAge') is not True:
+                return error(f'Confirm that {name} will be {ages_label(found)} on the day.')
+        if found.available(found.signups.count()) == 0:
+            return error('This event is full.')
+        EventSignup.objects.create(event=found, person=person, signed_up_by=request.user)
+    return Response(event_page_json(found, request.user), status=status.HTTP_201_CREATED)
+
+
+@api_view(['DELETE'])
+def event_signup(request, event_id, signup_id):
+    """Cancels a signup. The event's coach, whoever signed them up, the person, or their managers can."""
+    found = EventSignup.objects.filter(pk=signup_id, event_id=event_id).select_related('event').first()
+    allowed = found is not None and (
+        request.user.id in (found.event.coach_id, found.signed_up_by_id, found.person_id)
+        or found.person in signable_people(request.user)
+    )
+    if not allowed:
+        return error('No such signup.', status.HTTP_404_NOT_FOUND)
+    found.delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)

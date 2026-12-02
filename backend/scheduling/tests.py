@@ -1,9 +1,10 @@
 from datetime import date
 
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
-from accounts.models import User
+from accounts.models import Link, User
 
 from .holidays import HOLIDAYS, days_off, easter, holiday_dates, orthodox_easter, rosh_hashana
 
@@ -186,37 +187,50 @@ class LocationAndEventTests(TestCase):
 
     def test_availability_can_be_at_a_location(self):
         # Tuesdays: 9-12 at the park, 1-3 at the gym, 3-5 anywhere.
-        weekly = {'1': [[540, 720, self.park], [780, 900, self.gym], [900, 1020]]}
+        weekly = {'1': [[540, 720, [self.park]], [780, 900, [self.gym]], [900, 1020]]}
         res = self.client.put('/api/availability/', {'weekly': weekly}, format='json')
         self.assertEqual(res.status_code, 200, res.data)
-        self.assertEqual(self.day('2026-12-15')['ranges'], [[540, 720, self.park], [780, 900, self.gym], [900, 1020]])
+        self.assertEqual(self.day('2026-12-15')['ranges'], [[540, 720, [self.park]], [780, 900, [self.gym]], [900, 1020]])
+
+    def test_availability_can_be_at_several_locations(self):
+        weekly = {'1': [[540, 720, [self.gym, self.park, self.gym]], [720, 780, []]]}
+        res = self.client.put('/api/availability/', {'weekly': weekly}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        # Sorted without repeats, and an empty list is any location.
+        self.assertEqual(res.data['weekly'], {'1': [[540, 720, sorted([self.park, self.gym])], [720, 780]]})
+
+    def test_a_single_location_id_still_works(self):
+        res = self.client.put('/api/availability/', {'weekly': {'1': [[540, 720, self.park]]}}, format='json')
+        self.assertEqual(res.data['weekly'], {'1': [[540, 720, [self.park]]]})
 
     def test_times_at_different_locations_cant_overlap(self):
-        weekly = {'1': [[540, 720, self.park], [660, 780, self.gym]]}
+        for second in [[self.gym], [self.park, self.gym]]:
+            weekly = {'1': [[540, 720, [self.park]], [660, 780, second]]}
+            res = self.client.put('/api/availability/', {'weekly': weekly}, format='json')
+            self.assertEqual(res.status_code, 400)
+        # Back to back is fine, and the same places merge.
+        both = sorted([self.park, self.gym])
+        weekly = {'1': [[540, 720, [self.park]], [720, 780, both], [780, 840, both[::-1]]]}
         res = self.client.put('/api/availability/', {'weekly': weekly}, format='json')
-        self.assertEqual(res.status_code, 400)
-        # Back to back is fine, and the same place merges.
-        weekly = {'1': [[540, 720, self.park], [720, 780, self.gym], [780, 840, self.gym]]}
-        res = self.client.put('/api/availability/', {'weekly': weekly}, format='json')
-        self.assertEqual(res.data['weekly'], {'1': [[540, 720, self.park], [720, 840, self.gym]]})
+        self.assertEqual(res.data['weekly'], {'1': [[540, 720, [self.park]], [720, 840, both]]})
 
     def test_only_your_own_locations(self):
         other = User.objects.create_user('other@example.com', 'pw-12345678', type='coach')
         theirs = APIClient()
         theirs.force_authenticate(other)
-        res = theirs.put('/api/availability/', {'weekly': {'1': [[540, 720, self.park]]}}, format='json')
+        res = theirs.put('/api/availability/', {'weekly': {'1': [[540, 720, [self.park]]]}}, format='json')
         self.assertEqual(res.data['error'], 'Unknown location.')
         res = theirs.post('/api/events/', {'title': 'X', 'date': '2026-12-22', 'start': 840, 'end': 960, 'locationId': self.park}, format='json')
         self.assertEqual(res.status_code, 400)
         self.assertEqual(theirs.delete(f'/api/locations/{self.park}/').status_code, 404)
 
     def test_event_takes_its_time_out_of_availability(self):
-        self.client.put('/api/availability/', {'weekly': {'1': [[540, 1080, self.park]]}}, format='json')
+        self.client.put('/api/availability/', {'weekly': {'1': [[540, 1080, [self.park]]]}}, format='json')
         event = self.add_event(description='Ages 10-14')
         self.assertEqual(event['locationName'], 'Roxbury Park')
         self.assertEqual((event['start'], event['end']), (840, 960))
         day = self.day('2026-12-22')
-        self.assertEqual(day['ranges'], [[540, 840, self.park], [960, 1080, self.park]])
+        self.assertEqual(day['ranges'], [[540, 840, [self.park]], [960, 1080, [self.park]]])
         self.assertEqual([e['title'] for e in day['events']], ['Basketball Skills Clinic'])
 
     def test_edit_and_delete_events(self):
@@ -234,19 +248,110 @@ class LocationAndEventTests(TestCase):
             self.add_event(expect=400, **fields)
 
     def test_removing_a_location_keeps_its_events_but_not_its_availability(self):
-        self.client.put('/api/availability/', {'weekly': {'1': [[540, 720, self.park], [780, 900, self.gym]]}}, format='json')
-        self.client.put('/api/availability/dates/2099-01-06/', {'ranges': [[600, 660, self.park]]}, format='json')
+        weekly = {'1': [[540, 720, [self.park]], [780, 900, [self.gym]], [900, 960, [self.park, self.gym]]]}
+        self.client.put('/api/availability/', {'weekly': weekly}, format='json')
+        self.client.put('/api/availability/dates/2099-01-06/', {'ranges': [[600, 660, [self.park]]]}, format='json')
         event = self.add_event()
         self.assertEqual(self.client.delete(f'/api/locations/{self.park}/').status_code, 204)
 
         self.assertEqual([l['name'] for l in self.client.get('/api/locations/').data], ['Lincoln Gym'])
         self.assertEqual(len(self.client.get('/api/locations/?all=1').data), 2)
-        self.assertEqual(self.client.get('/api/availability/').data['weekly'], {'1': [[780, 900, self.gym]]})
+        # Times that were also at the gym stay, just at the gym.
+        self.assertEqual(self.client.get('/api/availability/').data['weekly'], {'1': [[780, 900, [self.gym]], [900, 960, [self.gym]]]})
         self.assertEqual(self.day('2099-01-06')['ranges'], [])
         self.assertEqual(self.client.get('/api/events/?start=2026-12-22&end=2026-12-22').data[0]['locationName'], 'Roxbury Park')
         # New events can't use it.
         self.add_event(expect=400)
         self.assertEqual(event['locationId'], self.park)
+
+
+@override_settings(WEB_APP_URL='https://web.example.com')
+class EventSignupTests(TestCase):
+    def setUp(self):
+        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', type='coach', first_name='Cam')
+        self.coach_client = APIClient()
+        self.coach_client.force_authenticate(self.coach)
+        res = self.coach_client.post('/api/locations/', {'name': 'Roxbury Park', 'address': '471 S Roxbury Dr'}, format='json')
+        self.park = res.data['id']
+        self.parent = User.objects.create_user('parent@example.com', 'pw-12345678', type='parent', first_name='Pat')
+        self.kid = User.objects.create_user(type='youth', first_name='Kim', birth_date=date(2014, 6, 1))
+        self.no_birthday = User.objects.create_user(type='youth', first_name='Lee')
+        for kid in (self.kid, self.no_birthday):
+            Link.objects.create(manager=self.parent, member=kid, role='parent', updated_at=timezone.now(), version=0)
+        self.client = APIClient()
+        self.client.force_authenticate(self.parent)
+
+    def add_event(self, **fields):
+        body = {'title': 'Skills Clinic', 'date': '2099-06-15', 'start': 840, 'end': 960, 'locationId': self.park} | fields
+        res = self.coach_client.post('/api/events/', body, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def sign_up(self, event, person, expect=201, **extra):
+        res = self.client.post(f'/api/events/{event["id"]}/signups/', {'personId': person.id} | extra, format='json')
+        self.assertEqual(res.status_code, expect, res.data)
+        return res.data
+
+    def test_spots_and_status(self):
+        event = self.add_event(capacity=3, reserved=1)
+        self.assertEqual((event['available'], event['status']), (2, 'open'))
+        self.assertEqual(event['signupUrl'], f'https://web.example.com/events/{event["id"]}')
+        self.sign_up(event, self.parent)
+        page = self.sign_up(event, self.no_birthday, confirmAge=True)
+        self.assertEqual((page['taken'], page['available'], page['status']), (2, 0, 'full'))
+        self.sign_up(event, self.kid, expect=400)
+        # The coach sees who's coming.
+        mine = self.coach_client.get('/api/events/?start=2099-06-15&end=2099-06-15').data[0]
+        self.assertEqual([s['name'] for s in mine['signups']], ['Pat', 'Lee'])
+
+    def test_no_limit_is_always_open(self):
+        event = self.add_event()
+        self.assertEqual((event['capacity'], event['available'], event['status']), (None, None, 'open'))
+
+    def test_bad_numbers_are_refused(self):
+        for fields in [{'capacity': -1}, {'capacity': 2, 'reserved': 3}, {'minAge': 15, 'maxAge': 12}, {'capacity': '5'}]:
+            body = {'title': 'X', 'date': '2099-06-15', 'start': 840, 'end': 960, 'locationId': self.park} | fields
+            self.assertEqual(self.coach_client.post('/api/events/', body, format='json').status_code, 400, fields)
+
+    def test_ages(self):
+        # Kim turns 85 in 2099, so an event for 12 to 14 that year doesn't fit.
+        event = self.add_event(minAge=12, maxAge=14)
+        self.assertIn('is for ages 12 to 14', self.sign_up(event, self.kid, expect=400)['error'])
+        kids_event = self.add_event(date='2027-01-10', minAge=12, maxAge=14)
+        self.sign_up(kids_event, self.kid)
+        # Without a date of birth, the age has to be confirmed.
+        self.sign_up(kids_event, self.no_birthday, expect=400)
+        self.sign_up(kids_event, self.no_birthday, confirmAge=True)
+
+    def test_only_yourself_or_your_players(self):
+        event = self.add_event()
+        stranger = User.objects.create_user(type='youth', first_name='Sam')
+        res = self.client.post(f'/api/events/{event["id"]}/signups/', {'personId': stranger.id}, format='json')
+        self.assertEqual(res.status_code, 403)
+        self.sign_up(event, self.parent)
+        self.sign_up(event, self.parent, expect=400)
+
+    def test_page_shows_who_you_can_sign_up(self):
+        event = self.add_event(capacity=10)
+        self.sign_up(event, self.kid)
+        page = self.client.get(f'/api/events/{event["id"]}/page/').data
+        self.assertEqual((page['coachName'], page['locationAddress']), ('Cam', '471 S Roxbury Dr'))
+        self.assertEqual([(p['name'], p['signupId'] is not None) for p in page['people']], [('Pat', False), ('Kim', True), ('Lee', False)])
+        # Logged out, the event still shows, without the people.
+        page = APIClient().get(f'/api/events/{event["id"]}/page/').data
+        self.assertEqual((page['title'], 'people' in page), ('Skills Clinic', False))
+
+    def test_cancelling(self):
+        event = self.add_event()
+        signup_id = next(p['signupId'] for p in self.sign_up(event, self.kid)['people'] if p['id'] == self.kid.id)
+        stranger = APIClient()
+        stranger.force_authenticate(User.objects.create_user('x@example.com', 'pw-12345678'))
+        self.assertEqual(stranger.delete(f'/api/events/{event["id"]}/signups/{signup_id}/').status_code, 404)
+        self.assertEqual(self.coach_client.delete(f'/api/events/{event["id"]}/signups/{signup_id}/').status_code, 204)
+
+    def test_past_events_are_closed(self):
+        event = self.add_event(date='2020-01-01')
+        self.assertEqual(self.sign_up(event, self.parent, expect=400)['error'], 'This event has already happened.')
 
 
 class CholHaMoedTests(TestCase):

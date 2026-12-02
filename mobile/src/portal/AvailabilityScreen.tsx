@@ -1,22 +1,26 @@
-// A coach's schedule: their locations, weekly hours that repeat (optionally by location), changes for single
+// A coach's schedule: their locations, weekly hours that repeat (optionally at one or more locations), changes for single
 // dates, events like clinics, and holidays off.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Linking, Modal, PixelRatio, Platform, Pressable, Text, View, type ImageSourcePropType } from 'react-native';
 
 import { useTheme } from '../theme';
 import {
+  agesLabel,
   api,
   ApiError,
   showDate,
+  spotsLabel,
   toIsoDate,
+  typeDate,
   type Availability,
   type CalendarDay,
   type CoachEvent,
   type CoachLocation,
+  type EventSignup,
   type HolidayOption,
   type Ranges,
 } from './api';
-import { Button, Card, Field, Message } from './ui';
+import { Button, Card, Choice, confirm, copy, Field, Message } from './ui';
 
 // The grid shows half hours from 5 AM to 11 PM.
 const FIRST_MINUTE = 5 * 60;
@@ -28,19 +32,66 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 
 const ANY_COLOR = '#2f9e44';
 
+type Section = 'calendar' | 'events' | 'locations';
+
+// The app on Android, or the website in a browser on an Android phone.
+const ON_ANDROID = Platform.OS === 'android' || (Platform.OS === 'web' && /android/i.test(navigator.userAgent));
+
+// Searches for an address, which is added to the end. Both work in a browser and open the maps app on phones that have it.
+// Android has no Apple Maps app, so it only gets Google Maps.
+// Logos drawn at 29 x 30. Each comes at exactly 1, 2, and 3 times that, since browsers blur an image they shrink
+// a lot (phones don't), so the screen gets the copy that matches its pixels.
+const LOGO_SCALE = Math.min(3, Math.max(1, Math.round(PixelRatio.get()))) - 1;
+const MAP_LINKS: { label: string; url: string; icon: ImageSourcePropType }[] = [
+  {
+    label: 'Google Maps',
+    url: 'https://www.google.com/maps/search/?api=1&query=',
+    icon: [
+      require('../../assets/maps/google-maps-1x.png'),
+      require('../../assets/maps/google-maps-2x.png'),
+      require('../../assets/maps/google-maps-3x.png'),
+    ][LOGO_SCALE],
+  },
+  ...(ON_ANDROID
+    ? []
+    : [
+        {
+          label: 'Apple Maps',
+          url: 'https://maps.apple.com/?q=',
+          icon: [
+            require('../../assets/maps/apple-maps-1x.png'),
+            require('../../assets/maps/apple-maps-2x.png'),
+            require('../../assets/maps/apple-maps-3x.png'),
+          ][LOGO_SCALE],
+        },
+      ]),
+];
+
+// The calendar holds everything about when the coach is available: dates, weekly hours, and days off.
+const SECTIONS: { key: Section; label: string }[] = [
+  { key: 'calendar', label: 'Calendar' },
+  { key: 'events', label: 'Events' },
+  { key: 'locations', label: 'Locations' },
+];
+
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
 type Note = { text: string; kind: 'error' | 'success' } | null;
 
-// Each half-hour row that's available, and where: a location id, or null for any location.
-type Cells = Map<number, number | null>;
+// Where a time is: sorted location ids, any of which works. Empty means any location.
+type Places = number[];
+
+const samePlaces = (a: Places, b: Places) => a.join() === b.join();
+
+// Each half-hour row that's available, and where.
+type Cells = Map<number, Places>;
 
 function cellsFrom(ranges: Ranges): Cells {
   const cells: Cells = new Map();
   for (let row = 0; row < ROWS; row++) {
     const start = FIRST_MINUTE + row * STEP;
     const range = ranges.find(([s, e]) => s <= start && start + STEP <= e);
-    if (range) cells.set(row, range[2] ?? null);
+    if (range) cells.set(row, range[2] ?? []);
   }
   return cells;
 }
@@ -49,10 +100,10 @@ function rangesFrom(cells: Cells): Ranges {
   const ranges: Ranges = [];
   for (const row of [...cells.keys()].sort((a, b) => a - b)) {
     const start = FIRST_MINUTE + row * STEP;
-    const location = cells.get(row) ?? null;
+    const places = cells.get(row) ?? [];
     const last = ranges[ranges.length - 1];
-    if (last && last[1] === start && (last[2] ?? null) === location) last[1] = start + STEP;
-    else ranges.push(location === null ? [start, start + STEP] : [start, start + STEP, location]);
+    if (last && last[1] === start && samePlaces(last[2] ?? [], places)) last[1] = start + STEP;
+    else ranges.push(places.length ? [start, start + STEP, places] : [start, start + STEP]);
   }
   return ranges;
 }
@@ -89,7 +140,7 @@ const todayIso = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 };
-const longDate = (iso: string) => {
+export const longDate = (iso: string) => {
   const [y, m, d] = iso.split('-').map(Number);
   return `${['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][weekdayOf(iso)]}, ${MONTHS[m - 1]} ${d}, ${y}`;
 };
@@ -111,11 +162,11 @@ function usePlaces(locations: CoachLocation[]) {
 
 function rangesLabel(ranges: Ranges, name: (id: number | null) => string, withPlace: boolean) {
   return ranges
-    .map(([s, e, l]) => `${timeLabel(s)} – ${timeLabel(e)}${withPlace && l !== undefined ? ` at ${name(l)}` : ''}`)
+    .map(([s, e, l]) => `${timeLabel(s)} – ${timeLabel(e)}${withPlace && l !== undefined ? ` at ${l.map(name).join(' or ')}` : ''}`)
     .join(', ');
 }
 
-/** Choose which location clicks on the grid mark. */
+/** Choose which locations clicks on the grid mark: any location, or one or more of the coach's. */
 function PlacePicker({
   locations,
   brush,
@@ -123,25 +174,27 @@ function PlacePicker({
   color,
 }: {
   locations: CoachLocation[];
-  brush: number | null;
-  onChange: (id: number | null) => void;
+  brush: Places;
+  onChange: (places: Places) => void;
   color: (id: number | null) => string;
 }) {
   const { t, styles } = useTheme();
   if (locations.length === 0) return null;
   const options: { id: number | null; name: string }[] = [{ id: null, name: 'Any location' }, ...locations];
+  const toggle = (id: number) =>
+    onChange(brush.includes(id) ? brush.filter((b) => b !== id) : [...brush, id].sort((a, b) => a - b));
   return (
     <View style={{ marginBottom: 12 }}>
-      <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 6 }}>Mark times at</Text>
+      <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 6 }}>Mark times at (pick one or more)</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {options.map((o) => {
-          const on = brush === o.id;
+          const on = o.id === null ? brush.length === 0 : brush.includes(o.id);
           return (
             <Pressable
               key={String(o.id)}
-              onPress={() => onChange(o.id)}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: on }}
+              onPress={() => (o.id === null ? onChange([]) : toggle(o.id))}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: on }}
               style={[styles.chip, { flexDirection: 'row', alignItems: 'center', gap: 6 }, on && styles.chipOn]}
             >
               <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: color(o.id), borderWidth: 1, borderColor: '#fff' }} />
@@ -162,7 +215,7 @@ function SlotGrid({
   onChange,
 }: {
   columns: { key: string; label: string; cells: Cells }[];
-  brush: number | null;
+  brush: Places;
   color: (id: number | null) => string;
   onChange: (key: string, cells: Cells) => void;
 }) {
@@ -171,6 +224,8 @@ function SlotGrid({
   const painting = useRef<{ erase: boolean } | null>(null);
 
   useEffect(() => {
+    // Phones have no hover, so cells are tapped one at a time there.
+    if (Platform.OS !== 'web') return;
     const stop = () => (painting.current = null);
     window.addEventListener('mouseup', stop);
     window.addEventListener('touchend', stop);
@@ -181,8 +236,8 @@ function SlotGrid({
   }, []);
 
   const paint = (column: (typeof columns)[number], row: number, erase: boolean) => {
-    const current = column.cells.has(row) ? column.cells.get(row) ?? null : undefined;
-    if (erase ? current === undefined : current === brush) return;
+    const current = column.cells.get(row);
+    if (erase ? current === undefined : current !== undefined && samePlaces(current, brush)) return;
     const cells = new Map(column.cells);
     if (erase) cells.delete(row);
     else cells.set(row, brush);
@@ -205,7 +260,7 @@ function SlotGrid({
           <Text style={{ height: 24, textAlign: 'center', fontWeight: '700', color: t.heading }}>{column.label}</Text>
           {Array.from({ length: ROWS }, (_, row) => {
             const on = column.cells.has(row);
-            const place = column.cells.get(row) ?? null;
+            const places = column.cells.get(row) ?? [];
             return (
               <Pressable
                 key={row}
@@ -213,8 +268,8 @@ function SlotGrid({
                 accessibilityState={{ checked: on }}
                 accessibilityLabel={`${column.label} ${timeLabel(FIRST_MINUTE + row * STEP)}`}
                 onPressIn={() => {
-                  // Clicking a cell already marked at this location clears it; anything else marks it.
-                  const erase = on && place === brush;
+                  // Clicking a cell already marked at these locations clears it; anything else marks it.
+                  const erase = on && samePlaces(places, brush);
                   painting.current = { erase };
                   paint(column, row, erase);
                 }}
@@ -224,11 +279,17 @@ function SlotGrid({
                 style={{
                   height: 18,
                   marginHorizontal: 1,
-                  backgroundColor: on ? color(place) : t.background,
+                  // A stripe for each location the time is at.
+                  flexDirection: 'row',
+                  backgroundColor: on && places.length === 0 ? color(null) : t.background,
                   borderTopWidth: 1,
                   borderTopColor: row % 2 === 0 ? t.border : t.grid,
                 }}
-              />
+              >
+                {places.map((id) => (
+                  <View key={id} style={{ flex: 1, backgroundColor: color(id) }} />
+                ))}
+              </Pressable>
             );
           })}
         </View>
@@ -239,7 +300,7 @@ function SlotGrid({
 
 function Legend({ cells, color, name }: { cells: Cells[]; color: (id: number | null) => string; name: (id: number | null) => string }) {
   const { t } = useTheme();
-  const used = [...new Set(cells.flatMap((c) => [...c.values()]))];
+  const used = [...new Set(cells.flatMap((c) => [...c.values()].flatMap((places) => (places.length ? places : [null]))))];
   if (used.length < 2 && used[0] === null) return null;
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 10 }}>
@@ -289,8 +350,8 @@ function Locations({ locations, onChanged }: { locations: CoachLocation[]; onCha
       'Location saved.',
     );
 
-  const remove = (location: CoachLocation) => {
-    if (!window.confirm(`Remove ${location.name}? Events there stay on your schedule, but your available times there are removed.`)) return;
+  const remove = async (location: CoachLocation) => {
+    if (!(await confirm(`Remove ${location.name}? Events there stay on your schedule, but your available times there are removed.`, 'Remove'))) return;
     run(() => api.removeLocation(location.id), `${location.name} removed.`);
   };
 
@@ -311,7 +372,7 @@ function Locations({ locations, onChanged }: { locations: CoachLocation[]; onCha
     <Card title="Locations">
       {note && <Message text={note.text} kind={note.kind} />}
       <Text style={{ color: t.mutedStrong, marginBottom: 8, lineHeight: 20 }}>
-        Where you coach. Your available times and events can be at one of these.
+        Where you coach. Your available times can be at one or more of these, and each event is at one.
       </Text>
       {locations.map((l) =>
         editing === l.id ? (
@@ -323,7 +384,25 @@ function Locations({ locations, onChanged }: { locations: CoachLocation[]; onCha
           >
             <View style={{ flex: 1, minWidth: 200 }}>
               <Text style={{ fontSize: 16, fontWeight: '600', color: t.heading }}>{l.name}</Text>
-              {!!l.address && <Text style={{ color: t.muted, marginTop: 2 }}>{l.address}</Text>}
+              {!!l.address && (
+                <>
+                  <Text style={{ color: t.muted, marginTop: 2 }}>{l.address}</Text>
+                  <View style={{ flexDirection: 'row', gap: 16, marginTop: 4 }}>
+                    {MAP_LINKS.map(({ label, url, icon }) => (
+                      <Pressable
+                        key={label}
+                        accessibilityRole="link"
+                        accessibilityLabel={`Open in ${label}`}
+                        onPress={() => Linking.openURL(url + encodeURIComponent(l.address))}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                      >
+                        <Image source={icon} style={{ width: 29, height: 30 }} accessibilityIgnoresInvertColors />
+                        <Text style={{ color: t.accent }}>{label}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </>
+              )}
             </View>
             <Button label="Edit" kind="secondary" onPress={() => open(l)} />
             <Button label="Remove" kind="secondary" onPress={() => remove(l)} />
@@ -349,7 +428,7 @@ function WeeklyHours({
   const [cells, setCells] = useState(() =>
     Object.fromEntries(WEEKDAYS.map((_, day) => [String(day), cellsFrom(availability.weekly[String(day)] ?? [])])),
   );
-  const [brush, setBrush] = useState<number | null>(null);
+  const [brush, setBrush] = useState<Places>([]);
   const [dirty, setDirty] = useState(false);
   const [note, setNote] = useState<Note>(null);
   const [busy, setBusy] = useState(false);
@@ -374,7 +453,7 @@ function WeeklyHours({
       {note && <Message text={note.text} kind={note.kind} />}
       <Text style={{ color: t.mutedStrong, marginBottom: 12, lineHeight: 20 }}>
         Click or drag across the times you're usually available. These repeat every week.
-        {locations.length > 0 && ' Pick a location first to mark times there.'}
+        {locations.length > 0 && ' Pick one or more locations first to mark times there.'}
       </Text>
       <PlacePicker locations={locations} brush={brush} onChange={setBrush} color={places.color} />
       <SlotGrid
@@ -409,7 +488,7 @@ function DayEditor({
   const { t } = useTheme();
   const places = usePlaces(locations);
   const [cells, setCells] = useState(() => cellsFrom(day.ranges));
-  const [brush, setBrush] = useState<number | null>(null);
+  const [brush, setBrush] = useState<Places>([]);
   const [note, setNote] = useState<Note>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -592,6 +671,78 @@ function SpecificDates({ version, locations }: { version: number; locations: Coa
   );
 }
 
+export function StatusBadge({ event }: { event: Pick<CoachEvent, 'status' | 'available'> }) {
+  const full = event.status === 'full';
+  return (
+    <Text
+      style={{
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 10,
+        overflow: 'hidden',
+        fontSize: 12,
+        fontWeight: '700',
+        backgroundColor: full ? '#ffe3e3' : '#d3f9d8',
+        color: full ? '#c92a2a' : '#2b8a3e',
+      }}
+    >
+      {spotsLabel(event)}
+    </Text>
+  );
+}
+
+/** The event's sign-up link, and who's signed up, for its coach. */
+function EventSignups({ event, onChanged, onError }: { event: CoachEvent; onChanged: (message: string) => void; onError: (text: string) => void }) {
+  const { t } = useTheme();
+  const [copied, setCopied] = useState(false);
+
+  const remove = async (signup: EventSignup) => {
+    if (!(await confirm(`Remove ${signup.name} from ${event.title}?`, 'Remove'))) return;
+    try {
+      await api.cancelSignup(event.id, signup.id);
+      onChanged(`${signup.name} removed.`);
+    } catch (e) {
+      onError(errorText(e));
+    }
+  };
+
+  return (
+    <View style={{ marginTop: 8, gap: 6 }}>
+      {event.signupUrl && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+          <Text style={{ color: t.muted, flexShrink: 1 }} selectable>
+            Sign-up link: {event.signupUrl}
+          </Text>
+          <Text
+            accessibilityRole="button"
+            style={{ color: t.accent }}
+            onPress={() => copy(event.signupUrl!).then((ok) => (ok ? setCopied(true) : onError("Couldn't copy the link.")))}
+          >
+            {copied ? 'Copied' : 'Copy link'}
+          </Text>
+          <Text accessibilityRole="link" style={{ color: t.accent }} onPress={() => Linking.openURL(event.signupUrl!)}>
+            Open
+          </Text>
+        </View>
+      )}
+      {(event.signups ?? []).map((s) => (
+        <View key={s.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 12 }}>
+          <Text style={{ color: t.text, flexShrink: 1 }}>
+            • {s.name}
+            {s.signedUpBy !== s.name && <Text style={{ color: t.muted }}> (signed up by {s.signedUpBy})</Text>}
+          </Text>
+          <Text accessibilityRole="button" style={{ color: t.accent }} onPress={() => remove(s)}>
+            Remove
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+// A whole number from a form field: null when blank, NaN when it isn't one.
+const count = (text: string) => (!text.trim() ? null : /^\d{1,3}$/.test(text.trim()) ? Number(text) : NaN);
+
 function EventForm({
   event,
   locations,
@@ -610,6 +761,10 @@ function EventForm({
   const [end, setEnd] = useState(event ? timeLabel(event.end) : '');
   const [locationId, setLocationId] = useState<number | null>(event?.locationId ?? (locations.length === 1 ? locations[0].id : null));
   const [description, setDescription] = useState(event?.description ?? '');
+  const [capacity, setCapacity] = useState(event?.capacity?.toString() ?? '');
+  const [reserved, setReserved] = useState(event?.reserved ? String(event.reserved) : '');
+  const [minAge, setMinAge] = useState(event?.minAge?.toString() ?? '');
+  const [maxAge, setMaxAge] = useState(event?.maxAge?.toString() ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -617,6 +772,7 @@ function EventForm({
     const isoDay = toIsoDate(date);
     const startMinutes = parseTime(start);
     const endMinutes = parseTime(end);
+    const numbers = { capacity: count(capacity), reserved: count(reserved) ?? 0, minAge: count(minAge), maxAge: count(maxAge) };
     const problem = !title.trim()
       ? 'Enter a title.'
       : !isoDay
@@ -629,14 +785,20 @@ function EventForm({
               ? 'The event has to end after it starts.'
               : locationId === null
                 ? 'Choose a location.'
-                : null;
+                : Object.values(numbers).some((n) => Number.isNaN(n))
+                  ? 'Enter the number of people, reserved spots, and ages as whole numbers.'
+                  : numbers.capacity !== null && numbers.reserved > numbers.capacity
+                    ? "Reserved spots can't be more than the number of people."
+                    : numbers.minAge !== null && numbers.maxAge !== null && numbers.minAge > numbers.maxAge
+                      ? 'The youngest age has to be at or below the oldest age.'
+                      : null;
     if (problem) {
       setError(problem);
       return;
     }
     setBusy(true);
     setError(null);
-    const fields = { title, description, date: isoDay!, start: startMinutes!, end: endMinutes!, locationId: locationId! };
+    const fields = { title, description, date: isoDay!, start: startMinutes!, end: endMinutes!, locationId: locationId!, ...numbers };
     try {
       if (event) await api.editEvent(event.id, fields);
       else await api.addEvent(fields);
@@ -653,7 +815,7 @@ function EventForm({
       <Message text={error} />
       <Field label="Title" value={title} onChangeText={setTitle} placeholder="Basketball Skills Clinic" />
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
-        <Field label="Date" value={date} onChangeText={setDate} placeholder="MM/DD/YYYY" inputMode="numeric" />
+        <Field label="Date" value={date} onChangeText={(text) => setDate(typeDate(text))} placeholder="MM/DD/YYYY" inputMode="numeric" />
         <Field label="Starts" value={start} onChangeText={setStart} placeholder="2:00 PM" />
         <Field label="Ends" value={end} onChangeText={setEnd} placeholder="4:00 PM" />
       </View>
@@ -671,7 +833,29 @@ function EventForm({
           </Pressable>
         ))}
       </View>
-      <Field label="Description (optional)" value={description} onChangeText={setDescription} multiline placeholder="Ages 10–14. Bring water." />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
+        <Field
+          label="Number of people (optional)"
+          value={capacity}
+          onChangeText={setCapacity}
+          inputMode="numeric"
+          placeholder="No limit"
+          hint="Everyone who can come, including reserved spots."
+        />
+        <Field
+          label="Reserved spots"
+          value={reserved}
+          onChangeText={setReserved}
+          inputMode="numeric"
+          placeholder="0"
+          hint="Held for people who aren't on Shot Tracker."
+        />
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
+        <Field label="Youngest age (optional)" value={minAge} onChangeText={setMinAge} inputMode="numeric" placeholder="12" />
+        <Field label="Oldest age (optional)" value={maxAge} onChangeText={setMaxAge} inputMode="numeric" placeholder="14" />
+      </View>
+      <Field label="Description (optional)" value={description} onChangeText={setDescription} multiline placeholder="Bring water and a ball." />
       <View style={{ flexDirection: 'row', gap: 8 }}>
         <Button label={event ? 'Save event' : 'Add event'} onPress={save} busy={busy} />
         <Button label="Cancel" kind="secondary" onPress={onCancel} />
@@ -697,7 +881,7 @@ function Events({ locations, version, onChanged }: { locations: CoachLocation[];
   };
 
   const remove = async (event: CoachEvent) => {
-    if (!window.confirm(`Delete ${event.title} on ${showDate(event.date)}?`)) return;
+    if (!(await confirm(`Delete ${event.title} on ${showDate(event.date)}?`, 'Delete'))) return;
     try {
       await api.deleteEvent(event.id);
       saved('Event deleted.');
@@ -721,19 +905,32 @@ function Events({ locations, version, onChanged }: { locations: CoachLocation[];
             editing === e.id ? (
               <EventForm key={e.id} event={e} locations={locations} onSaved={saved} onCancel={() => setEditing(null)} />
             ) : (
-              <View
-                key={e.id}
-                style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingVertical: 10, borderTopWidth: 1, borderTopColor: t.grid }}
-              >
-                <View style={{ flex: 1, minWidth: 220 }}>
-                  <Text style={{ fontSize: 16, fontWeight: '600', color: t.heading }}>{e.title}</Text>
-                  <Text style={{ color: t.mutedStrong, marginTop: 2 }}>
-                    {longDate(e.date)}, {timeLabel(e.start)} – {timeLabel(e.end)} at {e.locationName}
-                  </Text>
-                  {!!e.description && <Text style={{ color: t.muted, marginTop: 2 }}>{e.description}</Text>}
+              <View key={e.id} style={{ paddingVertical: 10, borderTopWidth: 1, borderTopColor: t.grid }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                  <View style={{ flex: 1, minWidth: 220 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                      <Text style={{ fontSize: 16, fontWeight: '600', color: t.heading }}>{e.title}</Text>
+                      <StatusBadge event={e} />
+                    </View>
+                    <Text style={{ color: t.mutedStrong, marginTop: 2 }}>
+                      {longDate(e.date)}, {timeLabel(e.start)} – {timeLabel(e.end)} at {e.locationName}
+                    </Text>
+                    <Text style={{ color: t.mutedStrong, marginTop: 2 }}>
+                      {[
+                        e.capacity === null ? 'No limit' : `${e.capacity} people`,
+                        e.reserved ? `${e.reserved} reserved` : null,
+                        `${e.taken} signed up`,
+                        agesLabel(e),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Text>
+                    {!!e.description && <Text style={{ color: t.muted, marginTop: 2 }}>{e.description}</Text>}
+                  </View>
+                  <Button label="Edit" kind="secondary" onPress={() => setEditing(e.id)} />
+                  <Button label="Delete" kind="secondary" onPress={() => remove(e)} />
                 </View>
-                <Button label="Edit" kind="secondary" onPress={() => setEditing(e.id)} />
-                <Button label="Delete" kind="secondary" onPress={() => remove(e)} />
+                <EventSignups event={e} onChanged={saved} onError={(text) => setNote({ text, kind: 'error' })} />
               </View>
             ),
           )}
@@ -977,6 +1174,7 @@ export function AvailabilityScreen() {
   const [version, setVersion] = useState(0);
   // Bumped when locations change, which can change the weekly hours, so that grid starts over.
   const [weeklyKey, setWeeklyKey] = useState(0);
+  const [section, setSection] = useState<Section>('calendar');
   const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   const load = useCallback(async () => {
@@ -1037,11 +1235,19 @@ export function AvailabilityScreen() {
         )}
       </View>
       <Message text={error} />
-      <Locations locations={locations} onChanged={locationsChanged} />
-      <WeeklyHours key={weeklyKey} availability={availability} locations={locations} onSaved={saved} />
-      <SpecificDates version={version} locations={locations} />
-      <Events locations={locations} version={version} onChanged={changed} />
-      <DaysOff availability={availability} onSaved={saved} />
+      <Choice options={SECTIONS} value={section} onChange={setSection} />
+      {/* Hidden rather than removed, so switching sections keeps unsaved changes. */}
+      <View style={{ gap: 16, display: section === 'calendar' ? 'flex' : 'none' }}>
+        <SpecificDates version={version} locations={locations} />
+        <WeeklyHours key={weeklyKey} availability={availability} locations={locations} onSaved={saved} />
+        <DaysOff availability={availability} onSaved={saved} />
+      </View>
+      <View style={{ display: section === 'events' ? 'flex' : 'none' }}>
+        <Events locations={locations} version={version} onChanged={changed} />
+      </View>
+      <View style={{ display: section === 'locations' ? 'flex' : 'none' }}>
+        <Locations locations={locations} onChanged={locationsChanged} />
+      </View>
     </View>
   );
 }

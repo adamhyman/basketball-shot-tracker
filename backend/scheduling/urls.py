@@ -11,4 +11,7 @@ urlpatterns = [
     path('locations/<int:location_id>/', views.location),
     path('events/', views.events),
     path('events/<int:event_id>/', views.event),
+    path('events/<int:event_id>/page/', views.event_page),
+    path('events/<int:event_id>/signups/', views.event_signups),
+    path('events/<int:event_id>/signups/<int:signup_id>/', views.event_signup),
 ]

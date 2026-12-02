@@ -77,7 +77,8 @@ function PrivacyPolicy() {
       <H2>Information we collect</H2>
       <Li>
         <B>Account information:</B> your first and last name, email address, phone number, account type (Player, Coach,
-        Parent, or Youth), and password. Passwords are stored only as secure one-way hashes.
+        Parent, or Youth). There are no passwords: you log in with a one-time code we send to your email or phone, and we
+        store only secure one-way hashes of those codes.
       </Li>
       <Li>
         <B>Youth account information:</B> when a coach or parent adds a youth player, they enter the youth's name, date of
@@ -150,7 +151,7 @@ function PrivacyPolicy() {
 
       <H2>Security</H2>
       <P>
-        We use encrypted connections (HTTPS), store passwords as hashes, and limit who can see each player's information.
+        We use encrypted connections (HTTPS), store login codes only as hashes, and limit who can see each player's information.
         No system is perfectly secure, but we work to protect your information.
       </P>
 
@@ -174,7 +175,7 @@ function TermsOfService() {
       </P>
 
       <H2>Accounts</H2>
-      <Li>Keep your password private. You're responsible for what happens under your account.</Li>
+      <Li>Keep your email and phone secure, and don't share login codes or links. You're responsible for what happens under your account.</Li>
       <Li>Give accurate information, and keep your email and phone number up to date.</Li>
       <Li>
         Youth accounts are created by a parent or coach, who is responsible for the youth's use of {APP_NAME} and for

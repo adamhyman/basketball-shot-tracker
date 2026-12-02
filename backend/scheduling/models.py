@@ -2,7 +2,7 @@ from django.conf import settings
 from django.db import models
 
 # Availability times are minutes after midnight, in the coach's own time zone: [[540, 720]] is 9 AM to noon.
-# A range can name a location as a third item: [540, 720, 3] is 9 AM to noon at location 3.
+# A range can name locations as a third item: [540, 720, [3, 5]] is 9 AM to noon at location 3 or 5.
 
 
 class CoachAvailability(models.Model):
@@ -65,6 +65,13 @@ class CoachEvent(models.Model):
     start = models.PositiveSmallIntegerField()
     end = models.PositiveSmallIntegerField()
     location = models.ForeignKey(CoachLocation, on_delete=models.PROTECT, related_name='events')
+    # How many people can come. None means no limit.
+    capacity = models.PositiveSmallIntegerField(null=True, blank=True)
+    # Spots held for people who aren't on Shot Tracker.
+    reserved = models.PositiveSmallIntegerField(default=0)
+    # Ages allowed, on the event's date. Either can be left off.
+    min_age = models.PositiveSmallIntegerField(null=True, blank=True)
+    max_age = models.PositiveSmallIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -73,7 +80,14 @@ class CoachEvent(models.Model):
     def __str__(self):
         return f'{self.title} on {self.date}'
 
-    def to_json(self):
+    def available(self, taken):
+        """Spots left with this many signups, or None when there's no limit."""
+        return None if self.capacity is None else max(0, self.capacity - self.reserved - taken)
+
+    def to_json(self, taken=None):
+        if taken is None:
+            taken = self.signups.count()
+        available = self.available(taken)
         return {
             'id': self.id,
             'title': self.title,
@@ -83,4 +97,37 @@ class CoachEvent(models.Model):
             'end': self.end,
             'locationId': self.location_id,
             'locationName': self.location.name,
+            'locationAddress': self.location.address,
+            'capacity': self.capacity,
+            'reserved': self.reserved,
+            'minAge': self.min_age,
+            'maxAge': self.max_age,
+            'taken': taken,
+            'available': available,
+            'status': 'full' if available == 0 else 'open',
+            'signupUrl': f'{settings.WEB_APP_URL}/events/{self.id}' if settings.WEB_APP_URL else None,
+        }
+
+
+class EventSignup(models.Model):
+    """Someone going to an event. A parent or coach can sign up a youth player they manage."""
+
+    event = models.ForeignKey(CoachEvent, on_delete=models.CASCADE, related_name='signups')
+    person = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='event_signups')
+    signed_up_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+        constraints = [models.UniqueConstraint(fields=['event', 'person'], name='unique_event_signup')]
+
+    def __str__(self):
+        return f'{self.person} at {self.event}'
+
+    def to_json(self):
+        return {
+            'id': self.id,
+            'personId': self.person_id,
+            'name': self.person.full_name or 'No name',
+            'signedUpBy': self.signed_up_by.full_name or 'No name',
         }

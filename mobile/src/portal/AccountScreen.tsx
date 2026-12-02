@@ -3,6 +3,7 @@ import { Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
 import { ageOn, api, ApiError, fullName, showDate, type ApiUser, type UserType } from './api';
+import { ProfilePhoto } from './ProfilePhoto';
 import { Button, Card, Choice, Field, Message } from './ui';
 
 const TYPE_LABEL: Record<UserType, string> = { player: 'Player', coach: 'Coach', parent: 'Parent', youth: 'Youth player' };
@@ -15,6 +16,18 @@ const ADULT_TYPES: { key: UserType; label: string }[] = [
 
 // Matches the server: a youth this old, with a verified email or phone, may switch to an adult account.
 const ADULT_ACCOUNT_AGE = 14;
+
+// What a youth still needs before switching to an adult account; empty when they can switch.
+function youthNeeds(user: ApiUser) {
+  if (user.type !== 'youth') return [];
+  const age = user.birthDate ? ageOn(user.birthDate) : null;
+  const verified = !!(user.email && user.emailVerified) || !!(user.phone && user.phoneVerified);
+  const needs: string[] = [];
+  if (age === null) needs.push('your coach or parent to add your date of birth');
+  else if (age < ADULT_ACCOUNT_AGE) needs.push(`to be ${ADULT_ACCOUNT_AGE}`);
+  if (!verified) needs.push(user.email ? 'to verify your email (below)' : 'an email address, verified');
+  return needs;
+}
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
@@ -57,14 +70,20 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
   const [lastName, setLastName] = useState(user.lastName);
   const [email, setEmail] = useState(user.email ?? '');
   const [phone, setPhone] = useState(user.phone ?? '');
+  const [type, setType] = useState<UserType>(user.type);
   const [note, setNote] = useState<Note>(null);
   const [busy, setBusy] = useState(false);
+
+  const youth = user.type === 'youth';
+  const needs = youthNeeds(user);
+  const switching = type !== user.type;
 
   const startEditing = () => {
     setFirstName(user.firstName);
     setLastName(user.lastName);
     setEmail(user.email ?? '');
     setPhone(user.phone ?? '');
+    setType(user.type);
     setNote(null);
     setEditing(true);
   };
@@ -77,8 +96,10 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
     setBusy(true);
     setNote(null);
     try {
+      // The account type first: it's the change most likely to be refused, like a youth not old enough yet.
+      if (switching) onSaved(await api.changeAccountType(type));
       const res = await api.save({
-        users: [{ id: user.id, type: user.type, firstName, lastName, email, phone, updatedAt: Date.now() }],
+        users: [{ id: user.id, type, firstName, lastName, email, phone, updatedAt: Date.now() }],
       });
       const rejected = res.rejected.find((r) => r.id === user.id);
       if (rejected) {
@@ -96,10 +117,12 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
   };
 
   const text = { color: t.text, fontSize: 16 };
+  const body = { color: t.mutedStrong, marginBottom: 12, lineHeight: 20 };
   const empty = <Text style={{ color: t.muted, fontSize: 16 }}>Not added</Text>;
 
   return (
     <Card title="Profile">
+      <ProfilePhoto user={user} />
       {note && <Message text={note.text} kind={note.kind} />}
       {editing ? (
         <>
@@ -119,6 +142,20 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
             />
             <Field label="Phone" value={phone} onChangeText={setPhone} inputMode="tel" autoComplete="tel" />
           </View>
+          <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 6 }}>Account type</Text>
+          {youth && needs.length > 0 ? (
+            <Text style={body}>
+              At {ADULT_ACCOUNT_AGE} you can switch to your own Player, Coach, or Parent account. You'll need {needs.join(' and ')}.
+            </Text>
+          ) : (
+            <Choice options={youth ? [{ key: 'youth', label: TYPE_LABEL.youth }, ...ADULT_TYPES] : ADULT_TYPES} value={type} onChange={setType} />
+          )}
+          {youth && switching && (
+            <Text style={body}>
+              Your coaches and parents will still see your stats, but they won't manage your account anymore. You'll log in
+              with a code sent to your email or phone. You can't switch back.
+            </Text>
+          )}
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <Button label="Save" onPress={save} busy={busy} />
             <Button label="Cancel" kind="secondary" onPress={() => setEditing(false)} />
@@ -159,74 +196,6 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
           </View>
         </>
       )}
-    </Card>
-  );
-}
-
-function AccountType({ user, onChanged }: { user: ApiUser; onChanged: (user: ApiUser) => void }) {
-  const { t } = useTheme();
-  const youth = user.type === 'youth';
-  const [type, setType] = useState<UserType>(youth ? 'player' : user.type);
-  const [password, setPassword] = useState('');
-  const [note, setNote] = useState<Note>(null);
-  const [busy, setBusy] = useState(false);
-
-  const age = user.birthDate ? ageOn(user.birthDate) : null;
-  const verified = !!(user.email && user.emailVerified) || !!(user.phone && user.phoneVerified);
-  const needs: string[] = [];
-  if (youth) {
-    if (age === null) needs.push('your coach or parent to add your date of birth');
-    else if (age < ADULT_ACCOUNT_AGE) needs.push(`to be ${ADULT_ACCOUNT_AGE}`);
-    if (!verified) needs.push(user.email ? 'to verify your email (below)' : 'an email address, verified');
-  }
-  const needsPassword = youth && !user.claimed;
-  const body = { color: t.mutedStrong, marginBottom: 12, lineHeight: 20 };
-
-  const save = async () => {
-    setBusy(true);
-    setNote(null);
-    try {
-      onChanged(await api.changeAccountType(type, needsPassword ? password : undefined));
-      setNote({ text: 'Account type changed.', kind: 'success' });
-      setPassword('');
-    } catch (e) {
-      setNote({ text: errorText(e), kind: 'error' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (youth && needs.length > 0) {
-    return (
-      <Card title="Switch to your own account">
-        <Text style={body}>
-          At {ADULT_ACCOUNT_AGE} you can switch to your own Player, Coach, or Parent account. You'll need {needs.join(' and ')}.
-        </Text>
-      </Card>
-    );
-  }
-
-  return (
-    <Card title={youth ? 'Switch to your own account' : 'Account type'}>
-      {note && <Message text={note.text} kind={note.kind} />}
-      {youth && (
-        <Text style={body}>
-          You can switch to a Player, Coach, or Parent account. Your coaches and parents will still see your stats, but they
-          won't manage your account anymore. You can't switch back.
-        </Text>
-      )}
-      <Choice options={ADULT_TYPES} value={type} onChange={setType} />
-      {needsPassword && (
-        <Field
-          label="Choose a password"
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-          autoComplete="new-password"
-          hint="You'll use it with your email or phone to log in."
-        />
-      )}
-      <Button label={youth ? 'Switch account' : 'Save'} onPress={save} busy={busy} disabled={!youth && type === user.type} />
     </Card>
   );
 }
@@ -280,47 +249,16 @@ function VerifyEmail({ user, onVerified }: { user: ApiUser; onVerified: (user: A
   );
 }
 
-function ChangePassword() {
-  const [current, setCurrent] = useState('');
-  const [next, setNext] = useState('');
-  const [repeat, setRepeat] = useState('');
-  const [note, setNote] = useState<Note>(null);
-  const [busy, setBusy] = useState(false);
-
-  const save = async () => {
-    if (next !== repeat) {
-      setNote({ text: "The new passwords don't match.", kind: 'error' });
-      return;
-    }
-    setBusy(true);
-    setNote(null);
-    try {
-      await api.changePassword(current, next);
-      setCurrent('');
-      setNext('');
-      setRepeat('');
-      setNote({ text: 'Password changed.', kind: 'success' });
-    } catch (e) {
-      setNote({ text: errorText(e), kind: 'error' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Card title="Password">
-      {note && <Message text={note.text} kind={note.kind} />}
-      <Field label="Current password" value={current} onChangeText={setCurrent} secureTextEntry autoComplete="current-password" />
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
-        <Field label="New password" value={next} onChangeText={setNext} secureTextEntry autoComplete="new-password" />
-        <Field label="Repeat new password" value={repeat} onChangeText={setRepeat} secureTextEntry autoComplete="new-password" onSubmitEditing={save} />
-      </View>
-      <Button label="Change password" onPress={save} busy={busy} />
-    </Card>
-  );
-}
-
-export function AccountScreen({ user, onUserChanged }: { user: ApiUser; onUserChanged: (user: ApiUser) => void }) {
+export function AccountScreen({
+  user,
+  onUserChanged,
+  heading = true,
+}: {
+  user: ApiUser;
+  onUserChanged: (user: ApiUser) => void;
+  // The app already titles each tab.
+  heading?: boolean;
+}) {
   const { t } = useTheme();
   const [followers, setFollowers] = useState<ApiUser[] | null>(null);
 
@@ -333,11 +271,9 @@ export function AccountScreen({ user, onUserChanged }: { user: ApiUser; onUserCh
 
   return (
     <View style={{ maxWidth: 720, width: '100%', alignSelf: 'center', gap: 16 }}>
-      <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>My account</Text>
+      {heading && <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>My account</Text>}
       <Profile user={user} onSaved={onUserChanged} />
-      <AccountType user={user} onChanged={onUserChanged} />
       {user.email && !user.emailVerified && <VerifyEmail user={user} onVerified={onUserChanged} />}
-      {user.claimed && <ChangePassword />}
       {followers && followers.length > 0 && (
         <Card title="Following you">
           <Text style={{ color: t.mutedStrong, marginBottom: 8, lineHeight: 20 }}>

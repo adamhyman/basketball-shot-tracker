@@ -1,10 +1,15 @@
 // The Django API, as the parents and coaches website uses it.
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 
 import { type ReboundKind, type ShotResult } from '../model';
 
+// On a phone, localhost is the phone itself, so while developing use the computer Expo is serving from.
+const devHost = Platform.OS !== 'web' && __DEV__ ? Constants.expoConfig?.hostUri?.split(':')[0] : undefined;
+
 // Set EXPO_PUBLIC_API_URL when building for the web; while developing, Django runs on port 8000.
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000').replace(/\/+$/, '');
+export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? `http://${devHost ?? 'localhost'}:8000`).replace(/\/+$/, '');
 
 const TOKEN_KEY = 'portal-token';
 
@@ -96,6 +101,30 @@ export async function saveToken(value: string | null) {
   }
 }
 
+// While developing, the server's test account (see ensure_test_user), so nobody has to type it each time.
+export const TEST_LOGIN = __DEV__ ? { identifier: 'q', code: '000000' } : null;
+
+// The saved login, checked with the server. While developing, logs in as the test account when there isn't one.
+export async function restoreSession(): Promise<ApiUser | null> {
+  if (await loadToken()) {
+    try {
+      return await api.me();
+    } catch {
+      // A rejected token is cleared by the API client; otherwise the server is unreachable, so log in again.
+    }
+  }
+  if (TEST_LOGIN) {
+    try {
+      const session = await api.verifyCode(TEST_LOGIN.identifier, TEST_LOGIN.code);
+      await saveToken(session.token);
+      return session.user;
+    } catch {
+      // No test account on this server: run ensure_test_user.
+    }
+  }
+  return null;
+}
+
 // Called when the server stops accepting the saved token, e.g. after logging out on another device.
 export function whenSignedOut(listener: () => void) {
   onSignedOut = listener;
@@ -127,8 +156,8 @@ async function call<T>(path: string, body?: unknown, method?: 'PUT' | 'DELETE'):
 type Session = { token: string; user: ApiUser };
 
 // Minutes after midnight in the coach's time zone: [[540, 720]] is 9 AM to noon.
-// A third item names a location: [540, 720, 3] is 9 AM to noon at location 3.
-export type TimeRange = [number, number] | [number, number, number];
+// A third item names locations: [540, 720, [3, 5]] is 9 AM to noon at location 3 or 5.
+export type TimeRange = [number, number] | [number, number, number[]];
 export type Ranges = TimeRange[];
 
 export type CoachLocation = { id: number; name: string; address: string; archived: boolean };
@@ -142,9 +171,38 @@ export type CoachEvent = {
   end: number;
   locationId: number;
   locationName: string;
+  locationAddress: string;
+  // How many people can come; null for no limit.
+  capacity: number | null;
+  // Spots held for people who aren't on Shot Tracker.
+  reserved: number;
+  // Ages allowed on the event's date; either can be null.
+  minAge: number | null;
+  maxAge: number | null;
+  taken: number;
+  // Spots left; null for no limit.
+  available: number | null;
+  status: 'open' | 'full';
+  // The website page where people sign up; null if the server doesn't know the website's address.
+  signupUrl: string | null;
+  // Only in the coach's own list.
+  signups?: EventSignup[];
 };
 
-export type EventFields = Omit<CoachEvent, 'id' | 'locationName'>;
+export type EventSignup = { id: number; personId: number; name: string; signedUpBy: string };
+
+export type EventFields = Pick<
+  CoachEvent,
+  'title' | 'description' | 'date' | 'start' | 'end' | 'locationId' | 'capacity' | 'reserved' | 'minAge' | 'maxAge'
+>;
+
+// The event as its sign-up page shows it. people is who the logged-in user can sign up.
+export type EventPage = CoachEvent & {
+  coachName: string;
+  timezone: string;
+  past: boolean;
+  people?: { id: number; name: string; isYou: boolean; age: number | null; signupId: number | null }[];
+};
 
 export type Availability = {
   timezone: string;
@@ -170,18 +228,26 @@ export type NewAccount = {
   type: UserType;
   email: string;
   phone: string;
-  password: string;
 };
 
-type SyncResponse = { cursor: number; changes: SyncData; rejected: Rejected[] };
+const photoPath = (userId?: number) => `/api/auth/photo/${userId === undefined ? '' : `?userId=${userId}`}`;
+
+type SyncResponse ={ cursor: number; changes: SyncData; rejected: Rejected[] };
 
 export const api = {
-  login: (identifier: string, password: string) => call<Session>('/api/auth/login/', { identifier, password }),
-  register: (account: NewAccount) => call<Session>('/api/auth/register/', account),
+  // Signing up sends a login code to the email (or the phone); verifyCode with it finishes signing up.
+  register: (account: NewAccount) => call<{ detail: string; identifier: string }>('/api/auth/register/', account),
+  // Sends a login code to an email or phone number.
+  requestCode: (identifier: string) => call<{ detail: string }>('/api/auth/code/', { identifier }),
+  verifyCode: (identifier: string, code: string) => call<Session>('/api/auth/code/verify/', { identifier, code }),
+  // A one-time login link a parent made for their youth player.
+  redeemLoginLink: (token: string) => call<Session>('/api/auth/login-links/use/', { token }),
   me: () => call<ApiUser>('/api/auth/me/'),
-  changeAccountType: (type: UserType, password?: string) => call<ApiUser>('/api/auth/account-type/', { type, password }),
-  changePassword: (currentPassword: string, newPassword: string) =>
-    call<void>('/api/auth/password/', { currentPassword, newPassword }),
+  // Your profile picture as a data URI, or null. With a userId, a youth player's you coach or parent.
+  photo: (userId?: number) => call<{ photo: string | null }>(photoPath(userId)),
+  setPhoto: (photo: string, userId?: number) => call<{ photo: string | null }>(photoPath(userId), { photo }, 'PUT'),
+  removePhoto: (userId?: number) => call<{ photo: string | null }>(photoPath(userId), undefined, 'DELETE'),
+  changeAccountType: (type: UserType) => call<ApiUser>('/api/auth/account-type/', { type }),
   verifyEmailStart: () => call<{ detail: string }>('/api/auth/verify-email/start/', {}),
   verifyEmailConfirm: (code: string) => call<ApiUser>('/api/auth/verify-email/confirm/', { code }),
   logout: () => call<void>('/api/auth/logout/', {}),
@@ -210,6 +276,10 @@ export const api = {
   addEvent: (fields: EventFields) => call<CoachEvent>('/api/events/', fields),
   editEvent: (id: number, fields: EventFields) => call<CoachEvent>(`/api/events/${id}/`, fields, 'PUT'),
   deleteEvent: (id: number) => call<void>(`/api/events/${id}/`, undefined, 'DELETE'),
+  eventPage: (id: number) => call<EventPage>(`/api/events/${id}/page/`),
+  signUp: (eventId: number, personId: number, confirmAge: boolean) =>
+    call<EventPage>(`/api/events/${eventId}/signups/`, { personId, confirmAge }),
+  cancelSignup: (eventId: number, signupId: number) => call<void>(`/api/events/${eventId}/signups/${signupId}/`, undefined, 'DELETE'),
   holidays: (year: number) => call<HolidayOption[]>(`/api/availability/holidays/?year=${year}`),
   loginLink: (userId: number) => call<{ url: string; expiresAt: number }>('/api/auth/login-links/', { userId }),
 };
@@ -224,6 +294,20 @@ export function toIsoDate(text: string) {
   return isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== iso ? null : iso;
 }
 
+// Adds the slashes as a date is typed: 05032010 becomes 05/03/2010, and 5/3/ becomes 05/03/.
+export function typeDate(text: string) {
+  if (!/^[\d/]*$/.test(text)) return text;
+  const parts = text.split('/');
+  const digits = parts
+    .map((p, i) => (i < parts.length - 1 && p.length === 1 ? '0' + p : p))
+    .join('')
+    .slice(0, 8);
+  let out = digits.slice(0, 2);
+  if (digits.length > 2 || (digits.length === 2 && text.endsWith('/'))) out += '/' + digits.slice(2, 4);
+  if (digits.length > 4 || (digits.length === 4 && text.endsWith('/'))) out += '/' + digits.slice(4);
+  return out;
+}
+
 export function showDate(iso: string) {
   const [year, month, day] = iso.split('-');
   return `${month}/${day}/${year}`;
@@ -235,4 +319,17 @@ export function ageOn(iso: string, today = new Date()) {
   return today.getFullYear() - year - (hadBirthday ? 0 : 1);
 }
 
-export const fullName = (u: Pick<ApiUser, 'firstName' | 'lastName'>) => `${u.firstName} ${u.lastName}`.trim() || 'No name';
+export function agesLabel({ minAge, maxAge }: Pick<CoachEvent, 'minAge' | 'maxAge'>) {
+  if (minAge !== null && maxAge !== null) return `Ages ${minAge} – ${maxAge}`;
+  if (minAge !== null) return `Ages ${minAge} and up`;
+  return maxAge !== null ? `Ages ${maxAge} and under` : null;
+}
+
+// "Open · 4 spots left", "Full", or just "Open" with no limit.
+export function spotsLabel(event: Pick<CoachEvent, 'status' | 'available'>) {
+  if (event.status === 'full') return 'Full';
+  if (event.available === null) return 'Open';
+  return `Open · ${event.available} ${event.available === 1 ? 'spot' : 'spots'} left`;
+}
+
+export const fullName =(u: Pick<ApiUser, 'firstName' | 'lastName'>) => `${u.firstName} ${u.lastName}`.trim() || 'No name';
