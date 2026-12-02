@@ -1,0 +1,436 @@
+// Shot practice on the website: pick a player and a place, tap a spot on the court, then tap Make or Miss for each
+// shot. Coaches and parents record for their youth players; players record for themselves. Practice Charts shows the
+// results over time, as in the app.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+
+import { DEFAULT_COLORS } from '../court/colors';
+import { type Rotation } from '../court/geometry';
+import { PracticeCourt } from '../court/PracticeCourt';
+import { CalendarPicker } from '../components/CalendarPicker';
+import { formatDate, startOfDay } from '../dates';
+import { PRACTICE_SHOTS, practiceLine } from '../practice';
+import { PracticeChartsScreen } from '../screens/PracticeChartsScreen';
+import { useTheme } from '../theme';
+import { api, ApiError, fullName, hasRole, type ApiPracticeSession, type ApiUser, type SyncData } from './api';
+import { Button, Card, Choice, confirm, Field, Message } from './ui';
+
+const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
+
+// Records made here are new to the server, so they're sent with a made-up clientId.
+const newClientId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+type Tab = 'record' | 'charts';
+
+const TABS: { key: Tab; label: string }[] = [
+  { key: 'record', label: 'Shot Practice' },
+  { key: 'charts', label: 'Practice Charts' },
+];
+
+export function PracticeScreen({ user }: { user: ApiUser }) {
+  const { t } = useTheme();
+  const [data, setData] = useState<SyncData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<Tab>('record');
+  const [playerId, setPlayerId] = useState<number | null>(null);
+  const [locationId, setLocationId] = useState<number | null>(null);
+  const [shot, setShot] = useState<string | null>(null);
+  const [rotation, setRotation] = useState<Rotation>(180);
+  // This round's shots, not saved yet: true for a make.
+  const [taps, setTaps] = useState<boolean[]>([]);
+  // The name being typed for a new location or custom shot; null when not adding one.
+  const [newLocation, setNewLocation] = useState<string | null>(null);
+  const [newShot, setNewShot] = useState<string | null>(null);
+  // Results typed in all at once, like the app's Add results; null when the form is closed.
+  const [entry, setEntry] = useState<{ day: number; made: string; attempts: string; picking: boolean } | null>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      setData((await api.load()).changes);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // You, if you play, then the players you coach or parent.
+  const players = useMemo(() => {
+    if (!data) return [];
+    const users = new Map(data.users.map((u) => [u.id, u]));
+    const theirs = data.links
+      .filter((l) => l.managerId === user.id && !l.deleted && users.has(l.memberId))
+      .map((l) => users.get(l.memberId)!)
+      .sort((a, b) => fullName(a).localeCompare(fullName(b)));
+    const me = hasRole(user, 'player') || user.type === 'youth' ? [users.get(user.id) ?? user] : [];
+    return [...me, ...theirs];
+  }, [data, user]);
+
+  const player = players.find((p) => p.id === playerId) ?? players[0];
+  const locations = (data?.practiceLocations ?? []).filter((l) => l.playerId === player?.id).sort((a, b) => a.name.localeCompare(b.name));
+  const location = locations.find((l) => l.id === locationId) ?? locations[0];
+  const here = (data?.practiceSessions ?? []).filter((s) => s.locationId === location?.id);
+  const shotOptions = [...PRACTICE_SHOTS, ...(location?.customShots ?? [])];
+  const current = shotOptions.find((s) => s.id === shot);
+  const history = current ? here.filter((s) => s.shot === current.id).sort((a, b) => b.date - a.date) : [];
+  const practiced = shotOptions.filter((s) => here.some((x) => x.shot === s.id));
+  const made = taps.filter(Boolean).length;
+  const entryComplete = !!entry && /^\d+$/.test(entry.made) && /^\d+$/.test(entry.attempts);
+  const entryTooMany = entryComplete && Number(entry.made) > Number(entry.attempts);
+  const canSaveEntry = entryComplete && Number(entry.attempts) > 0 && !entryTooMany;
+
+  // The app's charts use text ids.
+  const chartLocations = useMemo(
+    () => locations.map((l) => ({ id: String(l.id), name: l.name, customShots: l.customShots })),
+    [data, player?.id],
+  );
+  const chartSessions = useMemo(
+    () =>
+      (data?.practiceSessions ?? [])
+        .filter((s) => s.playerId === player?.id)
+        .map((s) => ({ id: String(s.id), locationId: String(s.locationId), shot: s.shot, made: s.made, attempts: s.attempts, date: s.date })),
+    [data, player?.id],
+  );
+
+  // Changing player, place, or spot would put this round's shots in the wrong place, so ask first.
+  const leaveRound = async (next: () => void) => {
+    if (taps.length && !(await confirm(`Throw away ${taps.length} unsaved shot${taps.length === 1 ? '' : 's'}?`, 'Throw away'))) return;
+    setTaps([]);
+    setEntry(null);
+    setNote(null);
+    next();
+  };
+
+  const save = async (changes: Parameters<typeof api.save>[0], message: string | null = null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.save(changes);
+      if (res.rejected.length) {
+        setError(res.rejected[0].reason);
+        return null;
+      }
+      setData(res.changes);
+      setNote(message);
+      return res.changes;
+    } catch (e) {
+      setError(errorText(e));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addLocation = async () => {
+    const name = newLocation?.trim();
+    if (!name || !player) return;
+    const clientId = newClientId();
+    const saved = await save({ practiceLocations: [{ clientId, playerId: player.id, name, customShots: [], updatedAt: Date.now() }] });
+    if (!saved) return;
+    setNewLocation(null);
+    setLocationId(saved.practiceLocations.find((l) => l.clientId === clientId)?.id ?? null);
+    setShot(null);
+  };
+
+  const addCustomShot = async () => {
+    const name = newShot?.trim();
+    if (!name || !location) return;
+    const id = newClientId();
+    const customShots = [...location.customShots, { id, name }];
+    const saved = await save({
+      practiceLocations: [{ id: location.id, playerId: location.playerId, name: location.name, customShots, updatedAt: Date.now() }],
+    });
+    if (!saved) return;
+    setNewShot(null);
+    setShot(id);
+  };
+
+  const saveRound = async () => {
+    if (!location || !current || !taps.length) return;
+    const now = Date.now();
+    const saved = await save(
+      { practiceSessions: [{ clientId: newClientId(), locationId: location.id, shot: current.id, made, attempts: taps.length, date: now, updatedAt: now }] },
+      `Saved ${made} of ${taps.length} from ${current.name} for ${player.id === user.id ? 'you' : player.firstName || fullName(player)}.`,
+    );
+    if (saved) setTaps([]);
+  };
+
+  const saveEntry = async () => {
+    if (!entry || !canSaveEntry || !location || !current) return;
+    const now = Date.now();
+    // Today keeps the current time; an earlier day is saved at noon.
+    const date = entry.day === startOfDay(now) ? now : entry.day + 12 * 60 * 60 * 1000;
+    const saved = await save(
+      {
+        practiceSessions: [
+          { clientId: newClientId(), locationId: location.id, shot: current.id, made: Number(entry.made), attempts: Number(entry.attempts), date, updatedAt: now },
+        ],
+      },
+      `Saved ${entry.made} of ${entry.attempts} from ${current.name} on ${formatDate(date)} for ${player.id === user.id ? 'you' : player.firstName || fullName(player)}.`,
+    );
+    if (saved) setEntry(null);
+  };
+
+  const deleteSession = async (s: ApiPracticeSession) => {
+    if (!(await confirm(`Delete ${practiceLine([s])} from ${formatDate(s.date)}?`, 'Delete'))) return;
+    await save({ practiceSessions: [{ id: s.id, updatedAt: Date.now(), deleted: true }] });
+  };
+
+  if (!data) {
+    return (
+      <View style={{ alignItems: 'center', padding: 48, gap: 12 }}>
+        {error ? (
+          <>
+            <Message text={error} />
+            <Button label="Try again" onPress={load} />
+          </>
+        ) : (
+          <ActivityIndicator size="large" />
+        )}
+      </View>
+    );
+  }
+
+  const label = { color: t.mutedStrong, fontWeight: '600' as const, marginBottom: 6 };
+  const body = { color: t.mutedStrong, lineHeight: 20 };
+
+  return (
+    <View style={{ maxWidth: 860, width: '100%', alignSelf: 'center', gap: 16 }}>
+      <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>Shot Practice</Text>
+      {!player ? (
+        <Card>
+          <Text style={body}>No players yet. Add a youth player on the Players page, then record their practice here.</Text>
+        </Card>
+      ) : (
+        <>
+          <Message text={error} />
+          <Message text={note} kind="success" />
+          <View>
+            <Text style={label}>Player</Text>
+            <Choice
+              options={players.map((p) => ({ key: String(p.id), label: p.id === user.id ? 'You' : fullName(p) }))}
+              value={String(player.id)}
+              onChange={(key) =>
+                leaveRound(() => {
+                  setPlayerId(Number(key));
+                  setLocationId(null);
+                  setShot(null);
+                })
+              }
+            />
+          </View>
+          <Choice options={TABS} value={tab} onChange={setTab} />
+          {tab === 'charts' ? (
+            <View style={{ height: 900 }}>
+              <PracticeChartsScreen
+                locations={chartLocations}
+                sessions={chartSessions}
+                selected={location ? String(location.id) : null}
+                setSelected={(id) => setLocationId(Number(id))}
+              />
+            </View>
+          ) : (
+            <>
+            <View>
+              <Text style={label}>Where</Text>
+              {locations.length > 0 && (
+                <Choice
+                  options={locations.map((l) => ({ key: String(l.id), label: l.name }))}
+                  value={String(location?.id)}
+                  onChange={(key) =>
+                    leaveRound(() => {
+                      setLocationId(Number(key));
+                      setShot(null);
+                    })
+                  }
+                />
+              )}
+              {newLocation === null ? (
+                <Button label="+ Add a location" kind="secondary" onPress={() => setNewLocation('')} />
+              ) : (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', columnGap: 8 }}>
+                  <Field label="New location" value={newLocation} onChangeText={setNewLocation} placeholder="e.g. Home driveway" autoFocus onSubmitEditing={addLocation} />
+                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                    <Button label="Add" onPress={addLocation} busy={busy} disabled={!newLocation.trim()} />
+                    <Button label="Cancel" kind="secondary" onPress={() => setNewLocation(null)} />
+                  </View>
+                </View>
+              )}
+            </View>
+
+            {!location ? (
+              <Text style={body}>Add a location, like "Home driveway" or "School court", to get started.</Text>
+            ) : (
+              <>
+                <View style={{ alignItems: 'center', gap: 10 }}>
+                  <PracticeCourt
+                    colors={DEFAULT_COLORS}
+                    rotation={rotation}
+                    selected={shot}
+                    onSelect={(id) => leaveRound(() => setShot((prev) => (prev === id ? null : id)))}
+                  />
+                  <Button label="Rotate court" kind="secondary" onPress={() => setRotation((r) => ((r + 90) % 360) as Rotation)} />
+                </View>
+                <View>
+                  <Text style={label}>Or pick a shot</Text>
+                  <Choice
+                    options={shotOptions.map((s) => ({ key: s.id, label: s.name }))}
+                    value={shot ?? ''}
+                    onChange={(id) => leaveRound(() => setShot(id))}
+                  />
+                  {newShot === null ? (
+                    <Button label="+ Custom shot" kind="secondary" onPress={() => setNewShot('')} />
+                  ) : (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', columnGap: 8 }}>
+                      <Field label="Custom shot" value={newShot} onChangeText={setNewShot} placeholder="e.g. Left-hand floater" autoFocus onSubmitEditing={addCustomShot} />
+                      <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                        <Button label="Add" onPress={addCustomShot} busy={busy} disabled={!newShot.trim()} />
+                        <Button label="Cancel" kind="secondary" onPress={() => setNewShot(null)} />
+                      </View>
+                    </View>
+                  )}
+                </View>
+
+                {current ? (
+                  <Card title={current.name}>
+                    <Text style={[body, { marginBottom: 12 }]}>
+                      {location.name} · Total {practiceLine(history)}
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 12 }}>
+                      <ShotButton label="Make" color="#2f9e44" onPress={() => setTaps((prev) => [...prev, true])} />
+                      <ShotButton label="Miss" color="#e03131" onPress={() => setTaps((prev) => [...prev, false])} />
+                    </View>
+                    <Text style={{ fontSize: 22, fontWeight: '800', color: t.heading, textAlign: 'center', marginVertical: 12 }}>
+                      {taps.length ? `${made} of ${taps.length} (${Math.round((100 * made) / taps.length)}%)` : 'Tap Make or Miss for each shot'}
+                    </Text>
+                    {taps.length > 0 && (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                        <Button label={`Save ${taps.length} shot${taps.length === 1 ? '' : 's'}`} onPress={saveRound} busy={busy} />
+                        <Button label="Undo last" kind="secondary" onPress={() => setTaps((prev) => prev.slice(0, -1))} />
+                      </View>
+                    )}
+                    {entry === null ? (
+                      <View style={{ flexDirection: 'row', marginBottom: 8 }}>
+                        <Button
+                          label="+ Add results"
+                          kind="secondary"
+                          onPress={() => {
+                            setNote(null);
+                            setEntry({ day: startOfDay(Date.now()), made: '', attempts: '', picking: false });
+                          }}
+                        />
+                      </View>
+                    ) : (
+                      <View style={{ borderTopWidth: 1, borderTopColor: t.grid, paddingTop: 12, marginBottom: 8 }}>
+                        <Text style={label}>Date</Text>
+                        <Pressable
+                          onPress={() => setEntry({ ...entry, picking: !entry.picking })}
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: entry.picking }}
+                          style={{
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            borderWidth: 1,
+                            borderColor: t.border,
+                            borderRadius: 8,
+                            padding: 10,
+                            backgroundColor: t.background,
+                            maxWidth: 320,
+                          }}
+                        >
+                          <Text style={{ color: t.text, fontSize: 16 }}>
+                            {entry.day === startOfDay(Date.now()) ? `Today, ${formatDate(entry.day)}` : formatDate(entry.day)}
+                          </Text>
+                          <Text style={{ color: t.muted }}>{entry.picking ? '▴' : '▾'}</Text>
+                        </Pressable>
+                        {entry.picking && (
+                          <View style={{ maxWidth: 320 }}>
+                            <CalendarPicker value={entry.day} onChange={(day) => setEntry({ ...entry, day, picking: false })} />
+                          </View>
+                        )}
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 8, marginTop: 12 }}>
+                          <Field
+                            label="Made"
+                            value={entry.made}
+                            onChangeText={(made) => setEntry({ ...entry, made, picking: false })}
+                            keyboardType="number-pad"
+                            placeholder="0"
+                            autoFocus
+                          />
+                          <Field
+                            label="Attempts"
+                            value={entry.attempts}
+                            onChangeText={(attempts) => setEntry({ ...entry, attempts, picking: false })}
+                            keyboardType="number-pad"
+                            placeholder="0"
+                            onSubmitEditing={saveEntry}
+                          />
+                        </View>
+                        {entryTooMany && <Text style={{ color: '#e03131', marginBottom: 8 }}>Made can't be more than attempts.</Text>}
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <Button label="Save" onPress={saveEntry} busy={busy} disabled={!canSaveEntry} />
+                          <Button label="Cancel" kind="secondary" onPress={() => setEntry(null)} />
+                        </View>
+                      </View>
+                    )}
+                    {history.length === 0 && <Text style={{ color: t.muted, marginTop: 8 }}>No results yet at {location.name}.</Text>}
+                    {history.map((s) => (
+                      <View
+                        key={s.id}
+                        style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderTopWidth: 1, borderTopColor: t.grid }}
+                      >
+                        <Text style={{ flex: 1, color: t.text }}>{formatDate(s.date)}</Text>
+                        <Text style={{ color: t.text }}>{practiceLine([s])}</Text>
+                        <Pressable
+                          onPress={() => deleteSession(s)}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Delete result from ${formatDate(s.date)}`}
+                          style={{ paddingLeft: 14 }}
+                        >
+                          <Text style={{ color: t.muted }}>✕</Text>
+                        </Pressable>
+                      </View>
+                    ))}
+                  </Card>
+                ) : (
+                  <Card title={location.name}>
+                    {practiced.length === 0 && <Text style={body}>Tap a spot on the court or pick a shot to record makes and misses.</Text>}
+                    {practiced.map((s) => (
+                      <Pressable
+                        key={s.id}
+                        onPress={() => setShot(s.id)}
+                        style={{ flexDirection: 'row', paddingVertical: 8, borderTopWidth: 1, borderTopColor: t.grid }}
+                      >
+                        <Text style={{ flex: 1, color: t.text }}>{s.name}</Text>
+                        <Text style={{ color: t.text }}>{practiceLine(here.filter((x) => x.shot === s.id))}</Text>
+                      </Pressable>
+                    ))}
+                  </Card>
+                )}
+              </>
+            )}
+            </>
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+
+function ShotButton({ label, color, onPress }: { label: string; color: string; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      style={({ pressed }) => ({ flex: 1, backgroundColor: color, opacity: pressed ? 0.75 : 1, borderRadius: 12, paddingVertical: 20, alignItems: 'center' })}
+    >
+      <Text style={{ color: '#fff', fontSize: 20, fontWeight: '800' }}>{label}</Text>
+    </Pressable>
+  );
+}

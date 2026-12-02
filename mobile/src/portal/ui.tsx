@@ -4,6 +4,7 @@ import { ActivityIndicator, Alert, Platform, Pressable, Text, TextInput, View, t
 import * as Clipboard from 'expo-clipboard';
 
 import { useTheme } from '../theme';
+import { ROLES, type Role } from './api';
 
 export function Card({ children, title }: { children: ReactNode; title?: string }) {
   const { t } = useTheme();
@@ -129,5 +130,63 @@ export function confirm(message: string, action = 'OK') {
       { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
       { text: action, style: 'destructive', onPress: () => resolve(true) },
     ], { cancelable: true, onDismiss: () => resolve(false) }),
+  );
+}
+
+// In a row of columns, each checkbox takes at least 300px of width; on its own, it's just as tall as its text.
+const IN_COLUMNS = { flexBasis: 300, flexGrow: 1 };
+
+export function Checkbox({
+  checked,
+  label,
+  detail,
+  onPress,
+  inColumns = false,
+}: {
+  checked: boolean;
+  label: string;
+  detail?: string;
+  onPress: () => void;
+  inColumns?: boolean;
+}) {
+  const { t } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked }}
+      style={[{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 }, inColumns && IN_COLUMNS]}
+    >
+      <View
+        style={{
+          width: 20,
+          height: 20,
+          borderRadius: 4,
+          borderWidth: 2,
+          borderColor: checked ? '#1971c2' : t.border,
+          backgroundColor: checked ? '#1971c2' : 'transparent',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        {checked && <Text style={{ color: '#fff', fontSize: 13, fontWeight: '800', lineHeight: 15 }}>✓</Text>}
+      </View>
+      <Text style={{ color: t.text, fontSize: 15, flexShrink: 1 }}>
+        {label}
+        {detail && <Text style={{ color: t.muted }}> · {detail}</Text>}
+      </Text>
+    </Pressable>
+  );
+}
+
+// Player, Coach, and Parent: an adult account can be any or all of them.
+export function RoleCheckboxes({ value, onChange }: { value: Role[]; onChange: (roles: Role[]) => void }) {
+  const toggle = (role: Role) => onChange(ROLES.map((r) => r.key).filter((k) => (k === role) !== value.includes(k)));
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 24, marginBottom: 12 }}>
+      {ROLES.map((r) => (
+        <Checkbox key={r.key} label={r.label} checked={value.includes(r.key)} onPress={() => toggle(r.key)} />
+      ))}
+    </View>
   );
 }

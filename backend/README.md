@@ -44,7 +44,7 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/register/` | `firstName, lastName, type, email and/or phone, password` | Returns `{token, user}` and emails a verification code |
 | `POST /api/auth/login/` | `identifier` (email or phone), `password` | Returns `{token, user}` |
 | `POST /api/auth/logout/` | | Logs out all devices |
-| `GET /api/auth/me/` | | The logged-in user. Edit your own profile by syncing your `users` record |
+| `GET /api/auth/me/` | | The logged-in user. Edit your own profile by syncing your `users` record, including an optional `username`: 3 to 30 letters, numbers, `_` or `-`, no spaces, kept lowercase and unique |
 | `POST /api/auth/password/` | `currentPassword, newPassword` | Changes your password |
 | `POST /api/auth/account-type/` | `type`, and `password` for a youth with none | Switches between Player, Coach, and Parent. A Youth can switch at 14 once their email or phone is verified. Syncing can't change account types |
 | `POST /api/auth/verify-email/start/` | | Emails a new code |
@@ -57,6 +57,11 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/parent-invites/` | `youthId, via` (`email` or `phone`) | A youth's coach or parent invites the youth's parent. Email is sent by the server; phone returns `{phone, message, url, expiresAt}` for the app to text |
 | `POST /api/auth/parent-invites/info/` | `token` | No login needed. Returns `{youth, invitedBy, email, phone, hasAccount}` so the app can offer sign up or log in |
 | `POST /api/auth/parent-invites/accept/` | `token` | Links the logged-in user to the youth as a parent |
+| `GET /api/people/player/<username>/`, `GET /api/people/coach/<username>/` | | No login needed. What the website's `/player/<username>` and `/coach/<username>` pages show. A youth's last name is only an initial. A coach's page lists upcoming events and, for a logged-in parent, their children and whether this coach coaches them |
+| `POST /api/coach-requests/` | `coachId, youthId` | A parent asks a coach to coach their youth player. The coach gets a notification |
+| `POST`/`DELETE /api/coach-requests/<id>/` | `answer` (`accept` or `deny`) | The coach answers; accepting links them to the youth as a coach, and the parent gets a notification. `DELETE`: the parent takes it back |
+| `GET /api/notifications/` | | Your notifications, newest first, and `unread` |
+| `POST /api/notifications/read/` | | Marks them read, except coach requests still waiting for your answer |
 | `GET`/`PUT /api/availability/` | `weekly, daysOff, timezone` | Coaches only. Weekly hours repeat every week: `{"0": [[540, 720]]}` is Mondays 9 AM to noon, in minutes in the coach's time zone. `daysOff` lists holiday keys |
 | `GET /api/availability/calendar/?start=YYYY-MM-DD&days=N` | | When and where the coach is available on each date, after holidays, date changes, and events, plus that day's events |
 | `PUT`/`DELETE /api/availability/dates/YYYY-MM-DD/` | `ranges` | Sets the coach's hours on one date (`[]` for unavailable), or goes back to the usual hours. Wins over weekly hours and holidays |

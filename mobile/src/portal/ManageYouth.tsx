@@ -1,37 +1,66 @@
 import { useState } from 'react';
-import { Linking, Text, View } from 'react-native';
+import { Linking, Platform, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
-import { ageOn, api, ApiError, fullName, showDate, toIsoDate, typeDate, type ApiLink, type ApiUser, type SyncData } from './api';
+import {
+  ageOn,
+  api,
+  ApiError,
+  fullName,
+  pagePath,
+  showDate,
+  toIsoDate,
+  typeDate,
+  USERNAME_RULES,
+  validUsername,
+  type ApiLink,
+  type ApiUser,
+  type SyncData,
+} from './api';
 import { ProfilePhoto } from './ProfilePhoto';
-import { Button, Card, confirm, copy, Field, Message } from './ui';
+import { Button, Card, Choice, confirm, copy, Field, Message } from './ui';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
 // Adds a youth, or edits one this user manages. The server links a new youth to whoever added them,
 // and emails an invite when the parent email is new.
+const ADDER_ROLES: { key: ApiLink['role']; label: string }[] = [
+  { key: 'parent', label: 'Parent' },
+  { key: 'coach', label: 'Coach' },
+];
+
 export function YouthForm({
   youth,
+  bothRoles = false,
   onSaved,
   onCancel,
 }: {
   youth?: ApiUser;
+  // Whoever's adding them is a coach and a parent, so they say which they are to this player.
+  bothRoles?: boolean;
   onSaved: (data: SyncData, id: number, note: string | null) => void;
   onCancel?: () => void;
 }) {
+  const { t } = useTheme();
   const [firstName, setFirstName] = useState(youth?.firstName ?? '');
   const [lastName, setLastName] = useState(youth?.lastName ?? '');
+  const [username, setUsername] = useState(youth?.username ?? '');
   const [birthDate, setBirthDate] = useState(youth?.birthDate ? showDate(youth.birthDate) : '');
   const [email, setEmail] = useState(youth?.email ?? '');
   const [phone, setPhone] = useState(youth?.phone ?? '');
   const [parentEmail, setParentEmail] = useState(youth?.parentEmail ?? '');
   const [parentPhone, setParentPhone] = useState(youth?.parentPhone ?? '');
+  const [role, setRole] = useState<ApiLink['role']>('parent');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const save = async () => {
     if (!firstName.trim()) {
       setError('Enter a first name.');
+      return;
+    }
+    if (username && !validUsername(username)) {
+      setError(`Usernames are ${USERNAME_RULES.toLowerCase()}`);
       return;
     }
     setError(null);
@@ -41,7 +70,7 @@ export function YouthForm({
       setError('Enter the date of birth as MM/DD/YYYY.');
       return;
     }
-    const fields = { firstName, lastName, birthDate: isoBirthDate, email, phone, parentEmail, parentPhone };
+    const fields = { firstName, lastName, username, birthDate: isoBirthDate, email, phone, parentEmail, parentPhone };
     try {
       let id: number;
       let res;
@@ -54,7 +83,7 @@ export function YouthForm({
           return;
         }
       } else {
-        id = (await api.addYouth(fields)).user.id;
+        id = (await api.addYouth(fields, bothRoles ? role : undefined)).user.id;
         res = await api.load();
       }
       const newParentEmail = parentEmail.trim().toLowerCase();
@@ -70,6 +99,12 @@ export function YouthForm({
   return (
     <View>
       <Message text={error} />
+      {!youth && bothRoles && (
+        <View style={{ marginBottom: 12 }}>
+          <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 6 }}>I'm their</Text>
+          <Choice options={ADDER_ROLES} value={role} onChange={setRole} />
+        </View>
+      )}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
         <Field label="First name" value={firstName} onChangeText={setFirstName} />
         <Field label="Last name" value={lastName} onChangeText={setLastName} />
@@ -82,6 +117,17 @@ export function YouthForm({
           hint="At 14 they can switch to their own adult account."
         />
       </View>
+      <Field
+        label="Username (optional)"
+        value={username}
+        // Spaces can't be typed; capitals are kept lowercase.
+        onChangeText={(text) => setUsername(text.replace(/\s/g, '').toLowerCase())}
+        autoCapitalize="none"
+        autoCorrect={false}
+        maxLength={30}
+        placeholder="e.g. sam_lee"
+        hint={`Gives them a player page at /player/${username || 'sam_lee'}. ${USERNAME_RULES}`}
+      />
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
         <Field label="Player's email (optional)" value={email} onChangeText={setEmail} autoCapitalize="none" inputMode="email" />
         <Field label="Player's phone (optional)" value={phone} onChangeText={setPhone} inputMode="tel" />
@@ -188,6 +234,19 @@ export function ManageYouth({
         />
       ) : (
         <>
+          {youth.username && (
+            <Text style={body}>
+              Player page:{' '}
+              {/* On the website, a link that opens in a new tab. The app only knows the path, so it's plain text there. */}
+              {Platform.OS === 'web' ? (
+                <Text accessibilityRole="link" style={{ color: t.accent }} onPress={() => Linking.openURL(pagePath('player', youth.username!))}>
+                  {pagePath('player', youth.username)}
+                </Text>
+              ) : (
+                <Text selectable>{pagePath('player', youth.username)}</Text>
+              )}
+            </Text>
+          )}
           <Text style={body}>
             {[youth.email, youth.phone].filter(Boolean).join(' · ') || 'No email or phone.'}
             {youth.birthDate && `\nBorn ${showDate(youth.birthDate)} (age ${ageOn(youth.birthDate)})`}

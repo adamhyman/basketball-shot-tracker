@@ -79,7 +79,7 @@ class HolidayDateTests(SimpleTestCase):
 
 class AvailabilityTests(TestCase):
     def setUp(self):
-        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', type='coach')
+        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', is_coach=True)
         self.client = APIClient()
         self.client.force_authenticate(self.coach)
 
@@ -136,7 +136,7 @@ class AvailabilityTests(TestCase):
         self.assertFalse(res.data['override'])
 
     def test_only_coaches(self):
-        parent = User.objects.create_user('parent@example.com', 'pw-12345678', type='parent')
+        parent = User.objects.create_user('parent@example.com', 'pw-12345678', is_parent=True)
         client = APIClient()
         client.force_authenticate(parent)
         self.assertEqual(client.get('/api/availability/').status_code, 403)
@@ -156,7 +156,7 @@ class AvailabilityTests(TestCase):
 
 class LocationAndEventTests(TestCase):
     def setUp(self):
-        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', type='coach')
+        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', is_coach=True)
         self.client = APIClient()
         self.client.force_authenticate(self.coach)
         self.park = self.add_location('Roxbury Park', '471 S Roxbury Dr')
@@ -215,7 +215,7 @@ class LocationAndEventTests(TestCase):
         self.assertEqual(res.data['weekly'], {'1': [[540, 720, [self.park]], [720, 840, both]]})
 
     def test_only_your_own_locations(self):
-        other = User.objects.create_user('other@example.com', 'pw-12345678', type='coach')
+        other = User.objects.create_user('other@example.com', 'pw-12345678', is_coach=True)
         theirs = APIClient()
         theirs.force_authenticate(other)
         res = theirs.put('/api/availability/', {'weekly': {'1': [[540, 720, [self.park]]]}}, format='json')
@@ -268,12 +268,12 @@ class LocationAndEventTests(TestCase):
 @override_settings(WEB_APP_URL='https://web.example.com')
 class EventSignupTests(TestCase):
     def setUp(self):
-        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', type='coach', first_name='Cam')
+        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', is_coach=True, first_name='Cam')
         self.coach_client = APIClient()
         self.coach_client.force_authenticate(self.coach)
         res = self.coach_client.post('/api/locations/', {'name': 'Roxbury Park', 'address': '471 S Roxbury Dr'}, format='json')
         self.park = res.data['id']
-        self.parent = User.objects.create_user('parent@example.com', 'pw-12345678', type='parent', first_name='Pat')
+        self.parent = User.objects.create_user('parent@example.com', 'pw-12345678', is_parent=True, first_name='Pat')
         self.kid = User.objects.create_user(type='youth', first_name='Kim', birth_date=date(2014, 6, 1))
         self.no_birthday = User.objects.create_user(type='youth', first_name='Lee')
         for kid in (self.kid, self.no_birthday):
@@ -291,6 +291,38 @@ class EventSignupTests(TestCase):
         res = self.client.post(f'/api/events/{event["id"]}/signups/', {'personId': person.id} | extra, format='json')
         self.assertEqual(res.status_code, expect, res.data)
         return res.data
+
+    def test_link_name_gives_the_event_its_own_address(self):
+        event = self.add_event(slug=' Summer-Camp_2099 ')
+        self.assertEqual(event['slug'], 'summer-camp_2099')
+        self.assertEqual(event['signupUrl'], 'https://web.example.com/event/summer-camp_2099')
+        page = self.client.get('/api/events/link/SUMMER-CAMP_2099/')
+        self.assertEqual((page.status_code, page.data['id']), (200, event['id']))
+        # Anyone can see it, and the old address still works.
+        self.assertEqual(APIClient().get('/api/events/link/summer-camp_2099/').status_code, 200)
+        self.assertEqual(self.client.get(f'/api/events/{event["id"]}/page/').status_code, 200)
+        self.assertEqual(self.client.get('/api/events/link/nope/').status_code, 404)
+
+    def test_link_names_are_unique_across_coaches_and_follow_the_username_rules(self):
+        event = self.add_event(slug='summer-camp')
+        other = User.objects.create_user('c2@example.com', 'pw-12345678', is_coach=True)
+        other_client = APIClient()
+        other_client.force_authenticate(other)
+        gym = other_client.post('/api/locations/', {'name': 'Gym'}, format='json').data['id']
+        body = {'title': 'Camp', 'date': '2099-06-15', 'start': 840, 'end': 960, 'locationId': gym}
+        res = other_client.post('/api/events/', body | {'slug': 'Summer-Camp'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('taken', res.data['error'])
+        for bad in ['summer camp', 'ab', 'camp!', 'x' * 31]:
+            res = other_client.post('/api/events/', body | {'slug': bad}, format='json')
+            self.assertIn('no spaces', res.data['error'], bad)
+        # Saving an event keeps its own link name; leaving the field off keeps it, and blank clears it.
+        edit = {'title': 'Skills Clinic', 'date': '2099-06-15', 'start': 840, 'end': 960, 'locationId': self.park}
+        url = f'/api/events/{event["id"]}/'
+        self.assertEqual(self.coach_client.put(url, edit | {'slug': 'summer-camp'}, format='json').data['slug'], 'summer-camp')
+        self.assertEqual(self.coach_client.put(url, edit, format='json').data['slug'], 'summer-camp')
+        res = self.coach_client.put(url, edit | {'slug': ''}, format='json')
+        self.assertEqual((res.data['slug'], res.data['signupUrl']), (None, f'https://web.example.com/events/{event["id"]}'))
 
     def test_spots_and_status(self):
         event = self.add_event(capacity=3, reserved=1)
@@ -323,6 +355,26 @@ class EventSignupTests(TestCase):
         self.sign_up(kids_event, self.no_birthday, expect=400)
         self.sign_up(kids_event, self.no_birthday, confirmAge=True)
 
+    def test_my_schedule_has_my_events_and_my_childrens(self):
+        clinic = self.add_event()
+        camp = self.add_event(title='Camp', date='2099-06-14')
+        self.add_event(title='Nobody going', date='2099-06-13')
+        self.sign_up(clinic, self.kid)
+        self.sign_up(clinic, self.parent)
+        self.sign_up(camp, self.no_birthday)
+        mine = self.client.get('/api/schedule/?start=2099-06-01&end=2099-06-30').data
+        self.assertEqual([e['title'] for e in mine], ['Camp', 'Skills Clinic'])
+        self.assertEqual([p['name'] for p in mine[1]['people']], ['Pat', 'Kim'])
+        self.assertTrue(mine[1]['people'][0]['isYou'])
+        self.assertEqual(mine[1]['coachName'], 'Cam')
+        # Kim sees only her own.
+        kim = APIClient()
+        kim.force_authenticate(self.kid)
+        self.assertEqual([e['title'] for e in kim.get('/api/schedule/?start=2099-06-01&end=2099-06-30').data], ['Skills Clinic'])
+        # A coach of the child doesn't see it on their own schedule.
+        Link.objects.create(manager=self.coach, member=self.kid, role='coach', updated_at=timezone.now(), version=0)
+        self.assertEqual(self.coach_client.get('/api/schedule/?start=2099-06-01&end=2099-06-30').data, [])
+
     def test_only_yourself_or_your_players(self):
         event = self.add_event()
         stranger = User.objects.create_user(type='youth', first_name='Sam')
@@ -341,6 +393,18 @@ class EventSignupTests(TestCase):
         page = APIClient().get(f'/api/events/{event["id"]}/page/').data
         self.assertEqual((page['title'], 'people' in page), ('Skills Clinic', False))
 
+    def test_coaches_cant_sign_up_the_youth_they_coach(self):
+        event = self.add_event()
+        their_coach = User.objects.create_user('c2@example.com', 'pw-12345678', is_coach=True, first_name='Jo')
+        Link.objects.create(manager=their_coach, member=self.kid, role='coach', updated_at=timezone.now(), version=0)
+        client = APIClient()
+        client.force_authenticate(their_coach)
+        page = client.get(f'/api/events/{event["id"]}/page/').data
+        self.assertEqual([p['name'] for p in page['people']], ['Jo'])
+        res = client.post(f'/api/events/{event["id"]}/signups/', {'personId': self.kid.id}, format='json')
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(res.data['error'], 'You can only sign up yourself or your children.')
+
     def test_cancelling(self):
         event = self.add_event()
         signup_id = next(p['signupId'] for p in self.sign_up(event, self.kid)['people'] if p['id'] == self.kid.id)
@@ -356,7 +420,7 @@ class EventSignupTests(TestCase):
 
 class CholHaMoedTests(TestCase):
     def setUp(self):
-        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', type='coach')
+        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', is_coach=True)
         self.client = APIClient()
         self.client.force_authenticate(self.coach)
         self.client.put('/api/availability/', {'weekly': {str(d): [[540, 1020]] for d in range(7)}}, format='json')

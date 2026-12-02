@@ -67,7 +67,7 @@ export function InviteScreen({
         startWith={info.hasAccount ? 'login' : 'register'}
         email={info.email ?? ''}
         phone={info.phone ?? ''}
-        type="parent"
+        roles={['parent']}
         intro={`${invitedBy} invited you to follow ${kid} on Shot Tracker. ${
           info.hasAccount ? 'Log in' : 'Create an account'
         } to accept.`}

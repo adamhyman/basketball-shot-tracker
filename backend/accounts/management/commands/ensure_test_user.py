@@ -20,7 +20,7 @@ class Command(BaseCommand):
             self.stdout.write('The test account already exists.')
             return
         # "q" isn't a real email, so this skips create_user's email check.
-        user = User(email=TEST_ACCOUNT_EMAIL, first_name='Test', last_name='Coach', type=User.Type.COACH, claimed=True)
+        user = User(email=TEST_ACCOUNT_EMAIL, first_name='Test', last_name='Coach', is_coach=True, claimed=True)
         user.set_password('q')
         user.save()
         self.stdout.write('Created the test account: log in as q with the code 000000.')

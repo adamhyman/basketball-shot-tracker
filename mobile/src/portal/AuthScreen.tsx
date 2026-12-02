@@ -3,22 +3,16 @@ import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
-import { api, ApiError, saveToken, TEST_LOGIN, type ApiUser, type UserType } from './api';
+import { api, ApiError, saveToken, TEST_LOGIN, type ApiUser, type Role } from './api';
 import { BRAND_NAME, LEGAL_PATHS, type LegalPage } from './LegalScreen';
-import { Button, Card, Choice, Field, Message } from './ui';
-
-const ACCOUNT_TYPES: { key: UserType; label: string }[] = [
-  { key: 'parent', label: 'Parent' },
-  { key: 'coach', label: 'Coach' },
-  { key: 'player', label: 'Player' },
-];
+import { Button, Card, Field, Message, RoleCheckboxes } from './ui';
 
 export function AuthScreen({
   onSignedIn,
   startWith = 'login',
   email: initialEmail = '',
   phone: initialPhone = '',
-  type: initialType = 'parent',
+  roles: initialRoles = [],
   intro,
   // The website goes to the page's address; the app has no addresses, so it shows the page itself.
   openLegal = (page) => window.location.assign(LEGAL_PATHS[page]),
@@ -27,7 +21,7 @@ export function AuthScreen({
   startWith?: 'login' | 'register';
   email?: string;
   phone?: string;
-  type?: UserType;
+  roles?: Role[];
   intro?: string;
   openLegal?: (page: LegalPage) => void;
 }) {
@@ -38,7 +32,7 @@ export function AuthScreen({
   const [identifier, setIdentifier] = useState(initialEmail || initialPhone || testLogin?.identifier || '');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
-  const [type, setType] = useState<UserType>(initialType);
+  const [roles, setRoles] = useState<Role[]>(initialRoles);
   const [email, setEmail] = useState(initialEmail);
   const [phone, setPhone] = useState(initialPhone);
   // Where the code went, once one has been sent.
@@ -63,7 +57,8 @@ export function AuthScreen({
   const sendCode = () =>
     run(async () => {
       if (mode === 'register') {
-        const res = await api.register({ firstName, lastName, type, email, phone });
+        if (!roles.length) throw new ApiError('Check Player, Coach, Parent, or more than one.', 400);
+        const res = await api.register({ firstName, lastName, roles, email, phone });
         setSentTo(res.identifier);
         setNote(res.detail);
       } else {
@@ -142,8 +137,8 @@ export function AuthScreen({
           />
         ) : (
           <>
-            <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 6 }}>I'm a</Text>
-            <Choice options={ACCOUNT_TYPES} value={type} onChange={setType} />
+            <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 2 }}>I'm a (check all that apply)</Text>
+            <RoleCheckboxes value={roles} onChange={setRoles} />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
               <Field label="First name" value={firstName} onChangeText={setFirstName} autoComplete="given-name" />
               <Field label="Last name" value={lastName} onChangeText={setLastName} autoComplete="family-name" />

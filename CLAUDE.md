@@ -1,0 +1,72 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Layout
+
+- `mobile/`: one Expo / React Native codebase that is two products. [mobile/index.ts](mobile/index.ts) registers `App` (the shot tracker) on phones and `src/portal/Portal` (the parents and coaches website) on the web.
+- `backend/`: Django + Django REST Framework API. [backend/README.md](backend/README.md) documents every endpoint; keep its API table up to date when adding or changing endpoints.
+- `render.yaml`: production on Render: the API (Postgres), and the website as a static Expo web export. Every website path is rewritten to `index.html`, so the website routes on `window.location.pathname` itself (see `Portal.tsx`).
+
+## Commands
+
+Backend (uses `uv`, Python 3.15):
+
+```sh
+cd backend
+uv run manage.py migrate
+uv run manage.py ensure_test_user        # dev-only account: log in as "q" with code 000000
+uv run manage.py runserver 0.0.0.0:8000
+uv run manage.py test                    # all tests
+uv run manage.py test accounts.tests.UsernameTests.test_taken_whatever_the_case   # one test
+uv run manage.py makemigrations <app> -n <name>
+```
+
+`accounts.tests.AdminTests` fails locally unless `uv run manage.py collectstatic` has been run (static files use a manifest storage).
+
+Mobile / website:
+
+```sh
+cd mobile
+npx expo start            # phones (Expo Go)
+npm run web               # the website, on http://localhost:8081
+npm run typecheck         # tsc --noEmit; there is no linter or JS test suite
+npx expo export --platform web --output-dir <dir>   # full web build, to check it compiles
+```
+
+In development the website auto-logs in as the test account if there's no saved session, and calls the API at `http://localhost:8000` (`EXPO_PUBLIC_API_URL` overrides it). If edits stop appearing on the website, restart Metro with `npx expo start --web --clear`.
+
+Locally, with no `DATABASE_URL` the backend uses SQLite, and with no `RESEND_API_KEY` emails are printed in the runserver terminal (and saved to `SentEmail`).
+
+## Architecture
+
+### Accounts and permissions (`backend/accounts`)
+
+- `User.type` is `adult` or `youth`. Adults have any of the roles `is_player`, `is_coach`, `is_parent`. A youth is a player that a coach or parent added (`POST /api/auth/youth/`); nobody registers as one. At 14, with a verified email or phone, a youth can switch to an adult account.
+- Login is by emailed or texted one-time code (`accounts/codes.py`), not passwords. Passwords exist only for the Django admin. `claimed` means the person runs the account themselves, not the coach or parent who added them.
+- `Link(manager, member, role)` is the core permission: a coach or parent (manager) can see and record for the member. Most access checks are "is there a non-deleted Link from request.user to this user", sometimes narrowed by `role` (e.g. only parents make login links or sign children up for events).
+- Profile fields are applied in one place, `accounts/profiles.py:apply_profile`, used both by `youth_create` and by syncing a `users` record. Fields newer than older app versions (like `username`) are only changed when the key is sent.
+- `accounts/people.py`: public `/player/<username>` and `/coach/<username>` pages, parents' requests for a coach to coach their child (`CoachRequest`), and `Notification`s. Accepting a request creates the coach `Link`.
+- Usernames and event link names (`CoachEvent.slug`) share the rules in `accounts.models.normalize_link_name`: 3–30 of `a-z0-9_-`, stored lowercase, unique.
+
+### Sync (`backend/sync`)
+
+`POST /api/sync/` is how records are read and written (read the docstring at the top of [backend/sync/views.py](backend/sync/views.py)). Each kind of record is an `Entity` in `ENTITIES`, saved in that order. Every change is stamped with `next_version()` from a single locked counter row; clients send the last cursor and get everything visible that changed after it. Records carry `updatedAt` and the newer edit wins; deletes are soft (`deleted=True`) so other devices learn about them. Records made offline arrive with a `clientId` instead of an id.
+
+Any code that saves a `SyncedModel` (like `Link`) outside sync must set `version=next_version()` and `updated_at`, or clients won't see the change. `User.save()` does this itself.
+
+The website always syncs from cursor 0 (`api.load()` / `api.save()` in `mobile/src/portal/api.ts`) and keeps nothing between visits. The phone app's own data (shots, practice) is stored locally in AsyncStorage (`App.tsx`) and doesn't sync yet; its My account tab reuses the website's screens and API client.
+
+### Scheduling (`backend/scheduling`)
+
+Coaches' locations, weekly availability (minutes after midnight in the coach's time zone, keyed by weekday `"0"` = Monday), per-date overrides, holidays (`holidays.py`), and events with sign-ups. Event pages are public (`/events/<id>` or `/event/<slug>` on the website).
+
+### Website (`mobile/src/portal`)
+
+`Portal.tsx` picks the page from the URL (legal pages, `/events/<id>`, `/event/<slug>`, `/player/<u>`, `/coach/<u>`, `/invite?token=`) or from the nav section, and uses `history.pushState` for in-site links. `api.ts` holds every API call and type. Shared form pieces are in `ui.tsx` (`Card`, `Field`, `Button`, `Choice`, `Message`, `confirm`). The website reuses the phone app's screens and court drawing (`src/screens`, `src/court`) for stats, heat maps, and practice charts; server ids are numbers, so they're converted to the app's text ids first.
+
+## Conventions
+
+- Comments and user-facing text are plain English that says what something is for, not how it's implemented. Match that tone in new comments, error messages, and UI copy.
+- Server errors come back as `{"error": "..."}` and are shown to people as-is, so write them as sentences a parent or coach can act on.
+- Commit directly on `main`.

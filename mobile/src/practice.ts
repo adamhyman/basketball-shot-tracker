@@ -33,7 +33,7 @@ export const PRACTICE_SHOTS: { id: string; name: string }[] = PRACTICE_SPOTS.fla
       ],
 );
 
-export const practiceLine = (list: PracticeSession[]) => {
+export const practiceLine = (list: Pick<PracticeSession, 'made' | 'attempts'>[]) => {
   const made = list.reduce((sum, s) => sum + s.made, 0);
   const attempts = list.reduce((sum, s) => sum + s.attempts, 0);
   const pct = attempts ? ` (${Math.round((100 * made) / attempts)}%)` : '';

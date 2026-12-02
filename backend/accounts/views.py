@@ -73,8 +73,9 @@ def register(request):
         return error('Enter an email or phone number.')
     if data.get('type') == User.Type.YOUTH:
         return error('Youth accounts are added by a coach or parent.')
-    if data.get('type') not in User.Type.values:
-        return error('Choose Player, Coach, or Parent.')
+    roles = roles_from(data)
+    if not roles:
+        return error('Choose Player, Coach, Parent, or more than one.')
     if not email and not sms.available():
         return error("We can't text codes yet, so sign up with your email.")
     existing = (email and User.objects.filter(email=email).first()) or (
@@ -90,9 +91,9 @@ def register(request):
         last_name=str(data.get('lastName') or '').strip()[:150],
         email=email,
         phone=phone,
-        type=data['type'],
         claimed=True,
     )
+    user.set_roles(roles)
     user.set_unusable_password()
     try:
         user.save()
@@ -167,17 +168,25 @@ def me(request):
     return Response(request.user.to_json())
 
 
-ADULT_TYPES = (User.Type.PLAYER, User.Type.COACH, User.Type.PARENT)
+def roles_from(data):
+    """The roles in {roles: [...]}, or in {type} from app versions that had one type per account. None if
+    there are none, or one isn't Player, Coach, or Parent."""
+    roles = data.get('roles')
+    if roles is None and data.get('type') in User.ROLES:
+        roles = [data['type']]
+    if not isinstance(roles, list) or not roles or any(role not in User.ROLES for role in roles):
+        return None
+    return roles
 
 
 @api_view(['POST'])
 def change_account_type(request):
-    """Switches between Player, Coach, and Parent. A youth may switch to one of those at 14, once their
-    email or phone is verified, and from then on logs in with codes to it."""
+    """Sets {roles}: any of Player, Coach, and Parent. A youth may switch to an adult account at 14, once
+    their email or phone is verified, and from then on logs in with codes to it."""
     user = request.user
-    new_type = request.data.get('type')
-    if new_type not in ADULT_TYPES:
-        return error('Choose Player, Coach, or Parent.')
+    roles = roles_from(request.data)
+    if not roles:
+        return error('Choose Player, Coach, Parent, or more than one.')
     if user.type == User.Type.YOUTH:
         if user.age is None:
             return error('Ask your parent or coach to add your date of birth first.', status.HTTP_403_FORBIDDEN)
@@ -188,7 +197,8 @@ def change_account_type(request):
         user.claimed = True
         # Their coaches and parents stay linked, but no longer set these.
         user.parent_email = user.parent_phone = None
-    user.type = new_type
+    user.type = User.Type.ADULT
+    user.set_roles(roles)
     user.updated_at = timezone.now()
     user.save()
     return Response(user.to_json())
@@ -264,10 +274,15 @@ def managed_youth(user, youth_id):
 @api_view(['POST'])
 def youth_create(request):
     """A coach or parent adds a youth player, who is linked to them. Takes firstName, lastName,
-    birthDate (YYYY-MM-DD), email, phone, parentEmail and parentPhone. A parent email gets an invite to follow the youth."""
+    birthDate (YYYY-MM-DD), email, phone, parentEmail and parentPhone. A parent email gets an invite to follow the youth.
+    role says whether you're their coach or parent, if you're both."""
     user = request.user
-    if user.type not in (User.Type.COACH, User.Type.PARENT):
+    roles = [role for role in (Link.Role.PARENT, Link.Role.COACH) if getattr(user, f'is_{role}')]
+    if not roles:
         return error('Only coaches and parents can add youth players.', status.HTTP_403_FORBIDDEN)
+    role = request.data.get('role') or (roles[0] if len(roles) == 1 else None)
+    if role not in roles:
+        return error("Choose whether you're their coach or their parent.")
     youth = User(type=User.Type.YOUTH, created_by=user)
     # They log in with a login link from a parent, or with a code to their own email or phone.
     youth.set_unusable_password()
@@ -283,7 +298,7 @@ def youth_create(request):
         except IntegrityError:
             return error('That email or phone number belongs to another account.', status.HTTP_409_CONFLICT)
         link = Link.objects.create(
-            manager=user, member=youth, role=user.type, updated_at=timezone.now(), version=next_version()
+            manager=user, member=youth, role=role, updated_at=timezone.now(), version=next_version()
         )
         if invite_parent:
             invites.email_invite(request, youth, user)

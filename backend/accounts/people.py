@@ -1,0 +1,180 @@
+"""People's own pages (/player/<username> and /coach/<username> on the website), parents asking coaches to coach
+their youth players, and the notifications those requests make."""
+
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+
+from scheduling.models import CoachEvent
+from sync.models import next_version
+
+from .models import CoachRequest, Link, Notification, User
+from .profiles import parse_id
+
+# How many upcoming events a coach's page lists.
+COACH_PAGE_EVENTS = 20
+
+
+def error(message, code=status.HTTP_400_BAD_REQUEST):
+    return Response({'error': message}, status=code)
+
+
+def public_json(user):
+    """Who someone is, as anyone can see it. Youth players show only their last initial."""
+    data = user.to_json(full=False)
+    if user.type == User.Type.YOUTH and user.last_name:
+        data['lastName'] = user.last_name[0] + '.'
+    return data
+
+
+def parents_children(user):
+    """The youth players this user is a parent of."""
+    return User.objects.filter(
+        type=User.Type.YOUTH, manager_links__manager=user, manager_links__role=Link.Role.PARENT,
+        manager_links__deleted=False,
+    ).order_by('first_name', 'last_name')
+
+
+def coaches(coach, youth):
+    return Link.objects.filter(manager=coach, member=youth, deleted=False).exists()
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def profile_page(request, role, username):
+    """GET /api/people/player/<username>/ or /api/people/coach/<username>/: what that page shows. Anyone can see
+    it. A coach's page lists their upcoming events, and for a logged-in parent, their children and whether this
+    coach coaches them or has been asked to."""
+    if role not in ('player', 'coach'):
+        return error('No such page.', status.HTTP_404_NOT_FOUND)
+    person = User.objects.filter(username=username.lower(), is_active=True).first()
+    is_role = person is not None and (
+        person.is_coach if role == 'coach' else person.is_player or person.type == User.Type.YOUTH
+    )
+    if not is_role:
+        return error(f'No {role} has that username.', status.HTTP_404_NOT_FOUND)
+    viewer = request.user
+    data = {'user': public_json(person), 'role': role}
+    if role == 'player':
+        # Their stats stay private: only they and their coaches and parents can open them.
+        data['canSeeStats'] = viewer.is_authenticated and (
+            viewer == person or Link.objects.filter(manager=viewer, member=person, deleted=False).exists()
+        )
+        return Response(data)
+
+    events = CoachEvent.objects.filter(coach=person, date__gte=timezone.localdate()).select_related('location')
+    data['events'] = [e.to_json() for e in events[:COACH_PAGE_EVENTS]]
+    if viewer.is_authenticated and viewer.is_parent and viewer != person:
+        pending = {
+            r.youth_id: r.id
+            for r in CoachRequest.objects.filter(coach=person, requested_by=viewer, status=CoachRequest.Status.PENDING)
+        }
+        coached = set(
+            Link.objects.filter(manager=person, deleted=False, member__in=parents_children(viewer)).values_list(
+                'member_id', flat=True
+            )
+        )
+        data['children'] = [
+            {
+                'id': kid.id,
+                'name': kid.full_name or 'No name',
+                'coached': kid.id in coached,
+                'requestId': pending.get(kid.id),
+            }
+            for kid in parents_children(viewer)
+        ]
+    return Response(data)
+
+
+@api_view(['POST'])
+def coach_request_create(request):
+    """POST {coachId, youthId}: a parent asks a coach to coach their youth player. The coach gets a notification
+    to accept or deny."""
+    parent = request.user
+    youth = parents_children(parent).filter(pk=parse_id(request.data.get('youthId'))).first()
+    if youth is None:
+        return error('You can only ask for a coach for your own children.', status.HTTP_403_FORBIDDEN)
+    coach = User.objects.filter(pk=parse_id(request.data.get('coachId')), is_coach=True, is_active=True).first()
+    if coach is None:
+        return error('No such coach.', status.HTTP_404_NOT_FOUND)
+    name = youth.first_name or 'Your child'
+    if coach == parent:
+        return error("You can't ask yourself.")
+    if coaches(coach, youth):
+        return error(f'{coach.full_name or "This coach"} already coaches {name}.')
+    try:
+        with transaction.atomic():
+            found = CoachRequest.objects.create(coach=coach, youth=youth, requested_by=parent)
+            Notification.objects.create(user=coach, kind=Notification.Kind.COACH_REQUEST, coach_request=found)
+    except IntegrityError:
+        return error(f'You already asked about {name}.', status.HTTP_409_CONFLICT)
+    return Response(found.to_json(), status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST', 'DELETE'])
+def coach_request(request, request_id):
+    """POST {answer: "accept" or "deny"}: the coach answers a request. Accepting links them to the youth as their
+    coach. The parent who asked gets a notification either way. DELETE: the parent who asked takes it back."""
+    with transaction.atomic():
+        found = CoachRequest.objects.select_for_update().filter(pk=request_id).first()
+        if found is None or request.user.pk not in (found.coach_id, found.requested_by_id):
+            return error('No such request.', status.HTTP_404_NOT_FOUND)
+        if found.status != CoachRequest.Status.PENDING:
+            return error(f'This request was already {found.status}.', status.HTTP_409_CONFLICT)
+
+        if request.method == 'DELETE':
+            if request.user.pk != found.requested_by_id:
+                return error('Only the parent who asked can cancel it.', status.HTTP_403_FORBIDDEN)
+            found.status = CoachRequest.Status.CANCELED
+            found.answered_at = timezone.now()
+            found.save()
+            # The coach has nothing left to answer.
+            Notification.objects.filter(coach_request=found, kind=Notification.Kind.COACH_REQUEST).delete()
+            return Response(found.to_json())
+
+        if request.user.pk != found.coach_id:
+            return error('Only the coach can answer it.', status.HTTP_403_FORBIDDEN)
+        answer = request.data.get('answer')
+        if answer not in ('accept', 'deny'):
+            return error('answer must be accept or deny.')
+        if answer == 'accept':
+            # They may have been linked some other way since, like adding the youth themselves.
+            if not coaches(found.coach, found.youth):
+                Link.objects.create(
+                    manager=found.coach, member=found.youth, role=Link.Role.COACH, updated_at=timezone.now(),
+                    version=next_version(),
+                )
+            found.status = CoachRequest.Status.ACCEPTED
+        else:
+            found.status = CoachRequest.Status.DENIED
+        found.answered_at = timezone.now()
+        found.save()
+        Notification.objects.filter(coach_request=found, kind=Notification.Kind.COACH_REQUEST).update(read=True)
+        Notification.objects.create(
+            user=found.requested_by, kind=Notification.Kind.COACH_REQUEST_ANSWERED, coach_request=found
+        )
+    return Response(found.to_json())
+
+
+@api_view(['GET'])
+def notifications(request):
+    """Your notifications, newest first, and how many you haven't read."""
+    mine = Notification.objects.filter(user=request.user).select_related(
+        'coach_request__coach', 'coach_request__youth', 'coach_request__requested_by'
+    )
+    return Response({
+        'notifications': [n.to_json() for n in mine[:100]],
+        'unread': mine.filter(read=False).count(),
+    })
+
+
+@api_view(['POST'])
+def notifications_read(request):
+    """Marks all your notifications read, except coach requests still waiting for your answer."""
+    Notification.objects.filter(user=request.user, read=False).exclude(
+        kind=Notification.Kind.COACH_REQUEST, coach_request__status=CoachRequest.Status.PENDING
+    ).update(read=True)
+    return Response(status=status.HTTP_204_NO_CONTENT)

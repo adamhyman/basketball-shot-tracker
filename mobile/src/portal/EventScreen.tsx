@@ -1,4 +1,4 @@
-// An event's sign-up page: /events/123. Anyone can see it; logging in lets you sign up yourself or your players.
+// An event's sign-up page: /events/123, or /event/<link name> if the coach gave it one. Anyone can see it; logging in lets you sign up yourself or your children (coaches can't sign up the players they coach).
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 
@@ -12,7 +12,16 @@ const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Somethin
 
 type Person = NonNullable<EventPage['people']>[number];
 
-export function EventScreen({ eventId, user, onSignedIn }: { eventId: number; user: ApiUser | null; onSignedIn: (user: ApiUser) => void }) {
+export function EventScreen({
+  eventKey,
+  user,
+  onSignedIn,
+}: {
+  // The id, or the link name.
+  eventKey: number | string;
+  user: ApiUser | null;
+  onSignedIn: (user: ApiUser) => void;
+}) {
   const { t } = useTheme();
   const [event, setEvent] = useState<EventPage | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -20,8 +29,8 @@ export function EventScreen({ eventId, user, onSignedIn }: { eventId: number; us
   const [busy, setBusy] = useState<number | null>(null);
 
   const load = useCallback(() => {
-    api.eventPage(eventId).then(setEvent, (e) => setError(errorText(e)));
-  }, [eventId]);
+    api.eventPage(eventKey).then(setEvent, (e) => setError(errorText(e)));
+  }, [eventKey]);
 
   // Again after logging in, to get who you can sign up.
   useEffect(load, [load, user?.id]);

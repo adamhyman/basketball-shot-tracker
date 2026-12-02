@@ -59,6 +59,9 @@ class CoachEvent(models.Model):
 
     coach = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='coaching_events')
     title = models.CharField(max_length=120)
+    # Optional, and unique across the site: the event's page is /event/<slug> instead of /events/<id>.
+    # Always lowercase, see accounts.models.normalize_link_name. Coaches see it as the "Link name".
+    slug = models.CharField(max_length=30, unique=True, null=True, blank=True)
     description = models.TextField(blank=True)
     date = models.DateField()
     # Minutes after midnight in the coach's time zone.
@@ -80,6 +83,10 @@ class CoachEvent(models.Model):
     def __str__(self):
         return f'{self.title} on {self.date}'
 
+    def page_path(self):
+        """The event's page on the website. /events/<id> keeps working after a link name is added."""
+        return f'/event/{self.slug}' if self.slug else f'/events/{self.id}'
+
     def available(self, taken):
         """Spots left with this many signups, or None when there's no limit."""
         return None if self.capacity is None else max(0, self.capacity - self.reserved - taken)
@@ -91,6 +98,7 @@ class CoachEvent(models.Model):
         return {
             'id': self.id,
             'title': self.title,
+            'slug': self.slug,
             'description': self.description,
             'date': self.date.isoformat(),
             'start': self.start,
@@ -105,7 +113,7 @@ class CoachEvent(models.Model):
             'taken': taken,
             'available': available,
             'status': 'full' if available == 0 else 'open',
-            'signupUrl': f'{settings.WEB_APP_URL}/events/{self.id}' if settings.WEB_APP_URL else None,
+            'signupUrl': f'{settings.WEB_APP_URL}{self.page_path()}' if settings.WEB_APP_URL else None,
         }
 
 

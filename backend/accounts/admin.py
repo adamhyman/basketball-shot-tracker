@@ -2,13 +2,13 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 
-from .models import Link, ParentInvite, SentEmail, User
+from .models import CoachRequest, Link, Notification, ParentInvite, SentEmail, User
 
 
 class UserAddForm(UserCreationForm):
     class Meta:
         model = User
-        fields = ['email', 'first_name', 'last_name', 'type']
+        fields = ['email', 'first_name', 'last_name', 'type', 'is_player', 'is_coach', 'is_parent']
 
 
 class UserEditForm(UserChangeForm):
@@ -22,30 +22,47 @@ class UserAdmin(BaseUserAdmin):
     form = UserEditForm
     add_form = UserAddForm
     ordering = ['last_name', 'first_name']
-    list_display = ['__str__', 'type', 'email', 'phone', 'claimed', 'created_by']
-    list_filter = ['type', 'email_verified', 'phone_verified', 'is_staff']
-    search_fields = ['first_name', 'last_name', 'email', 'phone']
+    list_display = ['__str__', 'type', 'roles', 'email', 'phone', 'claimed', 'created_by']
+    list_filter = ['type', 'is_player', 'is_coach', 'is_parent', 'email_verified', 'phone_verified', 'is_staff']
+    search_fields = ['first_name', 'last_name', 'username', 'email', 'phone']
     readonly_fields = ['id', 'created_by', 'date_joined', 'last_login', 'updated_at', 'version']
     fieldsets = [
-        (None, {'fields': ['id', 'first_name', 'last_name', 'type', 'password']}),
+        (None, {'fields': ['id', 'first_name', 'last_name', 'username', 'type', 'password']}),
+        ('Roles (adults only)', {'fields': ['is_player', 'is_coach', 'is_parent']}),
         ('Contact', {'fields': ['email', 'email_verified', 'phone', 'phone_verified']}),
         ('Parent (youth only)', {'fields': ['parent_email', 'parent_phone']}),
         ('Permissions', {'fields': ['is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions']}),
         ('History', {'fields': ['created_by', 'date_joined', 'last_login', 'updated_at', 'version']}),
     ]
     add_fieldsets = [
-        (None, {'fields': ['email', 'first_name', 'last_name', 'type', 'password1', 'password2']}),
+        (None, {'fields': ['email', 'first_name', 'last_name', 'type', 'is_player', 'is_coach', 'is_parent', 'password1', 'password2']}),
     ]
 
     @admin.display(boolean=True)
     def claimed(self, obj):
         return obj.claimed
 
+    @admin.display(description='Roles')
+    def roles(self, obj):
+        return ', '.join(role.title() for role in obj.roles)
+
 
 @admin.register(Link)
 class LinkAdmin(admin.ModelAdmin):
     list_display = ['manager', 'member', 'role', 'deleted']
     list_filter = ['role', 'deleted']
+
+
+@admin.register(CoachRequest)
+class CoachRequestAdmin(admin.ModelAdmin):
+    list_display = ['coach', 'youth', 'requested_by', 'status', 'created_at', 'answered_at']
+    list_filter = ['status']
+
+
+@admin.register(Notification)
+class NotificationAdmin(admin.ModelAdmin):
+    list_display = ['user', 'kind', 'read', 'created_at']
+    list_filter = ['kind', 'read']
 
 
 @admin.register(ParentInvite)

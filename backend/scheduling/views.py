@@ -3,13 +3,14 @@
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from django.db import transaction
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from accounts.models import User
+from accounts.models import Link, User, normalize_link_name
 
 from .availability import (
     check_times,
@@ -25,6 +26,7 @@ from .holidays import HOLIDAYS, PART_OF, holiday_dates
 from .models import CoachEvent, CoachLocation, DateOverride, EventSignup
 
 MAX_CALENDAR_DAYS = 93
+MAX_SCHEDULE_DAYS = 400
 
 
 def error(message, code=status.HTTP_400_BAD_REQUEST):
@@ -33,7 +35,7 @@ def error(message, code=status.HTTP_400_BAD_REQUEST):
 
 def coaches_only(view):
     def wrapped(request, *args, **kwargs):
-        if request.user.type != User.Type.COACH:
+        if not request.user.is_coach:
             return error('Only coaches have availability.', status.HTTP_403_FORBIDDEN)
         return view(request, *args, **kwargs)
 
@@ -196,8 +198,18 @@ def location(request, location_id):
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-def event_fields(request, data):
-    """Model fields for an event from the API's names. Raises ValueError."""
+def event_fields(request, data, event=None):
+    """Model fields for an event from the API's names. event is the one being changed, if any. Raises ValueError.
+    The link name (slug) is only changed when it's sent."""
+    fields = {}
+    if 'slug' in data:
+        try:
+            slug = normalize_link_name(data['slug'] if isinstance(data['slug'], str) else None, 'Link names')
+        except ValidationError as e:
+            raise ValueError(e.messages[0])
+        if slug and CoachEvent.objects.filter(slug=slug).exclude(pk=event.pk if event else None).exists():
+            raise ValueError('That link name is taken. Try adding the year or your name.')
+        fields['slug'] = slug
     title = text_field(data, 'title', 120, required=True)
     description = text_field(data, 'description', 2000)
     day = parse_date(data.get('date'))
@@ -219,8 +231,8 @@ def event_fields(request, data):
     max_age = optional_count(data, 'maxAge', 'The oldest age')
     if min_age is not None and max_age is not None and min_age > max_age:
         raise ValueError('The youngest age has to be at or below the oldest age.')
-    return {'title': title, 'description': description, 'date': day, 'start': start, 'end': end, 'location': found,
-            'capacity': capacity, 'reserved': reserved, 'min_age': min_age, 'max_age': max_age}
+    return fields | {'title': title, 'description': description, 'date': day, 'start': start, 'end': end, 'location': found,
+                     'capacity': capacity, 'reserved': reserved, 'min_age': min_age, 'max_age': max_age}
 
 
 def optional_count(data, field, label):
@@ -262,7 +274,11 @@ def events(request):
             fields = event_fields(request, request.data)
         except ValueError as e:
             return error(str(e))
-        event = CoachEvent.objects.create(coach=request.user, **fields)
+        try:
+            with transaction.atomic():
+                event = CoachEvent.objects.create(coach=request.user, **fields)
+        except IntegrityError:  # someone took the link name a moment ago
+            return error('That link name is taken. Try adding the year or your name.')
         return Response(coach_event_json(event), status=status.HTTP_201_CREATED)
     start = parse_date(request.query_params.get('start')) or date.today()
     end = parse_date(request.query_params.get('end')) or start + timedelta(days=366)
@@ -280,21 +296,27 @@ def event(request, event_id):
         found.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
     try:
-        fields = event_fields(request, request.data)
+        fields = event_fields(request, request.data, found)
     except ValueError as e:
         return error(str(e))
     for name, value in fields.items():
         setattr(found, name, value)
-    found.save()
+    try:
+        with transaction.atomic():
+            found.save()
+    except IntegrityError:
+        return error('That link name is taken. Try adding the year or your name.')
     return Response(coach_event_json(found))
 
 
-def signable_people(user):
-    """Who this user can sign up: themselves and the youth players they manage."""
-    youth = User.objects.filter(
-        manager_links__manager=user, manager_links__deleted=False, type=User.Type.YOUTH
+def family(user):
+    """The user and the youth players they're a parent of: who they can sign up for events. A youth's coaches
+    can't sign them up; that's for their parents."""
+    kids = User.objects.filter(
+        manager_links__manager=user, manager_links__role=Link.Role.PARENT, manager_links__deleted=False,
+        type=User.Type.YOUTH,
     ).order_by('first_name', 'last_name')
-    return [user, *youth]
+    return [user, *kids]
 
 
 def event_page_json(event, user):
@@ -314,7 +336,7 @@ def event_page_json(event, user):
                 'age': age_on(person.birth_date, event.date) if person.birth_date else None,
                 'signupId': signups.get(person.id),
             }
-            for person in signable_people(user)
+            for person in family(user)
         ]
     return data
 
@@ -329,18 +351,28 @@ def event_page(request, event_id):
     return Response(event_page_json(found, request.user))
 
 
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def event_page_by_slug(request, slug):
+    """The same as event_page, for /event/<slug> on the website."""
+    found = CoachEvent.objects.filter(slug=slug.lower()).select_related('location', 'coach').first()
+    if found is None:
+        return error('No event has that link.', status.HTTP_404_NOT_FOUND)
+    return Response(event_page_json(found, request.user))
+
+
 @api_view(['POST'])
 def event_signups(request, event_id):
-    """POST {personId, confirmAge} signs up you or a youth player you manage. confirmAge is needed for an
+    """POST {personId, confirmAge} signs up you or a youth player you're a parent of. confirmAge is needed for an
     event with ages when the person has no date of birth."""
     with transaction.atomic():
         # Locked, so two people can't both take the last spot.
         found = CoachEvent.objects.select_for_update().filter(pk=event_id).first()
         if found is None:
             return error('No such event.', status.HTTP_404_NOT_FOUND)
-        person = next((p for p in signable_people(request.user) if p.id == request.data.get('personId')), None)
+        person = next((p for p in family(request.user) if p.id == request.data.get('personId')), None)
         if person is None:
-            return error('You can only sign up yourself or players you manage.', status.HTTP_403_FORBIDDEN)
+            return error('You can only sign up yourself or your children.', status.HTTP_403_FORBIDDEN)
         name = person.first_name or 'They'
         if found.date < date.today():
             return error('This event has already happened.')
@@ -359,13 +391,45 @@ def event_signups(request, event_id):
     return Response(event_page_json(found, request.user), status=status.HTTP_201_CREATED)
 
 
+@api_view(['GET'])
+def my_schedule(request):
+    """GET ?start=YYYY-MM-DD&end=YYYY-MM-DD (default: the next year): the events you, and the youth players
+    you're a parent of, are signed up for. people says who's going."""
+    start = parse_date(request.query_params.get('start')) or date.today()
+    end = parse_date(request.query_params.get('end')) or start + timedelta(days=366)
+    if not start <= end <= start + timedelta(days=MAX_SCHEDULE_DAYS):
+        return error(f'Send a start and end at most {MAX_SCHEDULE_DAYS} days apart.')
+    signups = EventSignup.objects.filter(
+        person__in=family(request.user), event__date__range=(start, end)
+    ).select_related('person', 'event__location', 'event__coach')
+    going = {}
+    for signup in signups:
+        going.setdefault(signup.event, []).append(signup)
+    return Response([
+        event.to_json() | {
+            'coachName': event.coach.full_name or 'Your coach',
+            'timezone': settings_for(event.coach).timezone,
+            'people': [
+                {
+                    'id': s.person_id,
+                    'name': s.person.full_name or 'No name',
+                    'isYou': s.person_id == request.user.id,
+                    'signupId': s.id,
+                }
+                for s in sorted(found, key=lambda s: s.person_id != request.user.id)
+            ],
+        }
+        for event, found in sorted(going.items(), key=lambda item: (item[0].date, item[0].start))
+    ])
+
+
 @api_view(['DELETE'])
 def event_signup(request, event_id, signup_id):
-    """Cancels a signup. The event's coach, whoever signed them up, the person, or their managers can."""
+    """Cancels a signup. The event's coach, whoever signed them up, the person, or their parents can."""
     found = EventSignup.objects.filter(pk=signup_id, event_id=event_id).select_related('event').first()
     allowed = found is not None and (
         request.user.id in (found.event.coach_id, found.signed_up_by_id, found.person_id)
-        or found.person in signable_people(request.user)
+        or found.person in family(request.user)
     )
     if not allowed:
         return error('No such signup.', status.HTTP_404_NOT_FOUND)

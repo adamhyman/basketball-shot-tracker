@@ -21,8 +21,8 @@ def shot(client_id, player, updated_at=T, **fields):
 
 class SyncTests(TestCase):
     def setUp(self):
-        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', type='coach')
-        self.other = User.objects.create_user('other@example.com', 'pw-12345678', type='coach')
+        self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', is_coach=True)
+        self.other = User.objects.create_user('other@example.com', 'pw-12345678', is_coach=True)
 
     def client_for(self, user):
         client = APIClient()
@@ -169,7 +169,7 @@ class SyncTests(TestCase):
     def test_newly_linked_manager_gets_the_players_whole_history(self):
         kid = self.add_player(self.coach)
         self.sync(self.coach, {'shots': [shot('a1', kid)]})
-        parent = User.objects.create_user('parent@example.com', 'pw-12345678', type='parent')
+        parent = User.objects.create_user('parent@example.com', 'pw-12345678', is_parent=True)
         cursor = self.sync(parent)['cursor']
         # The parent accepts an invite after the shot was recorded.
         youth = User.objects.get(pk=kid)
@@ -191,7 +191,7 @@ class SyncTests(TestCase):
         self.assertEqual([m['id'] for m in res['changes']['managers']], [self.coach.pk])
 
     def test_two_kids_on_one_phone_sync_with_their_own_logins(self):
-        parent = User.objects.create_user('parent@example.com', 'pw-12345678', type='parent')
+        parent = User.objects.create_user('parent@example.com', 'pw-12345678', is_parent=True)
         kids = [User.objects.get(pk=self.add_player(parent)) for _ in range(2)]
         for kid in kids:
             # The same phone may reuse clientIds across the accounts logged in on it.
@@ -242,6 +242,25 @@ class SyncTests(TestCase):
         ]})
         self.assertEqual(other['changes']['practiceLocations'], [])
         self.assertEqual([r['clientId'] for r in other['rejected']], ['p4'])
+
+    def test_coach_records_practice_for_their_player(self):
+        kid = self.add_player(self.coach)
+        res = self.sync(self.coach, {
+            'practiceLocations': [{'clientId': 'park', 'playerId': kid, 'name': 'Park', 'updatedAt': T}],
+            'practiceSessions': [
+                {'clientId': 's1', 'locationClientId': 'park', 'shot': 'wing-left', 'made': 3, 'attempts': 5, 'date': T, 'updatedAt': T},
+            ],
+        })
+        self.assertEqual(res['rejected'], [])
+        self.assertEqual(res['changes']['practiceSessions'][0]['playerId'], kid)
+        self.assertEqual(PracticeSession.objects.get().player_id, kid)
+        # The player sees it too.
+        mine = self.sync(User.objects.get(pk=kid))
+        self.assertEqual([l['name'] for l in mine['changes']['practiceLocations']], ['Park'])
+        self.assertEqual(len(mine['changes']['practiceSessions']), 1)
+        # Someone who doesn't manage the player can't record for them.
+        res = self.sync(self.other, {'practiceLocations': [{'clientId': 'x', 'playerId': kid, 'name': 'X', 'updatedAt': T}]})
+        self.assertEqual(len(res['rejected']), 1)
 
     def test_needs_login(self):
         self.assertEqual(APIClient().post('/api/sync/', {}, format='json').status_code, 401)

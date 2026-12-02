@@ -1,13 +1,13 @@
-// The website, in the app: My account, Players, and (for coaches) Schedule. It uses the same account as the website.
+// The website, in the app: My account, Players, and Schedule. It uses the same account as the website.
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, ScrollView, View } from 'react-native';
 
 import { api, ApiError, fullName, restoreSession, saveToken, whenSignedOut, type ApiUser } from '../portal/api';
 import { AccountScreen } from '../portal/AccountScreen';
 import { AuthScreen } from '../portal/AuthScreen';
-import { AvailabilityScreen } from '../portal/AvailabilityScreen';
 import { Dashboard } from '../portal/Dashboard';
 import { LegalScreen, type LegalPage } from '../portal/LegalScreen';
+import { hasSchedule, ScheduleScreen } from '../portal/MyCalendar';
 import { Button, Choice, Message } from '../portal/ui';
 
 type Section = 'account' | 'players' | 'schedule';
@@ -60,8 +60,8 @@ export function AccountTabScreen({
   const sections: { key: Section; label: string }[] = [
     { key: 'account', label: 'Account' },
     { key: 'players', label: 'Players' },
-    // As on the website, only coaches have a schedule.
-    ...(user?.type === 'coach' ? [{ key: 'schedule' as const, label: 'Schedule' }] : []),
+    // As on the website: coaches' hours and events, and players' and parents' own calendars.
+    ...(user && hasSchedule(user) ? [{ key: 'schedule' as const, label: 'Schedule' }] : []),
   ];
   const shown = sections.some((s) => s.key === section) ? section : 'account';
 
@@ -85,7 +85,7 @@ export function AccountTabScreen({
             </>
           )}
           {shown === 'players' && <Dashboard key={user.id} user={user} />}
-          {shown === 'schedule' && <AvailabilityScreen />}
+          {shown === 'schedule' && <ScheduleScreen user={user} />}
         </>
       ) : (
         <AuthScreen onSignedIn={setUser} openLegal={setLegalPage} />

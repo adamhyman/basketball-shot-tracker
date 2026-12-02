@@ -6,13 +6,14 @@ import { useTheme } from '../theme';
 import { type Rotation } from '../court/geometry';
 import { StatsScreen } from '../screens/StatsScreen';
 import { HeatMapScreen } from '../screens/HeatMapScreen';
-import { api, ApiError, fullName, type ApiLink, type ApiUser, type SyncData } from './api';
+import { api, ApiError, fullName, hasRole, type ApiLink, type ApiUser, type SyncData } from './api';
 import { ManageYouth, YouthForm } from './ManageYouth';
 import { Button, Card, Choice, Message } from './ui';
 
 type Entry = { user: ApiUser; link: ApiLink | null; label: string };
 
-type Section = 'stats' | 'heat' | 'manage';
+// A youth you coach or parent opens on Account, their profile; everyone else on Stats.
+type Section = 'account' | 'stats' | 'heat';
 
 const ROLE_LABEL = { coach: 'Coach', parent: 'Parent' };
 
@@ -30,7 +31,7 @@ export function Dashboard({ user }: { user: ApiUser }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const [section, setSection] = useState<Section>('stats');
+  const [section, setSection] = useState<Section>('account');
   const [rotation, setRotation] = useState<Rotation>(0);
 
   const load = useCallback(async () => {
@@ -61,7 +62,7 @@ export function Dashboard({ user }: { user: ApiUser }) {
     const hasOwnStats = [data.shots, data.freeThrows, data.rebounds].some((records) =>
       records.some((r) => r.playerId === user.id),
     );
-    if (user.type === 'player' || user.type === 'youth' || hasOwnStats) {
+    if (hasRole(user, 'player') || user.type === 'youth' || hasOwnStats) {
       list.unshift({ user: users.get(user.id) ?? user, link: null, label: 'You' });
     }
     return list;
@@ -78,13 +79,13 @@ export function Dashboard({ user }: { user: ApiUser }) {
   );
 
   const current = entries.find((e) => e.user.id === selected) ?? (wide ? entries[0] : undefined);
-  const canAdd = user.type === 'coach' || user.type === 'parent';
+  const canAdd = hasRole(user, 'coach') || hasRole(user, 'parent');
 
   const select = (id: number) => {
     setSelected(id);
     setAdding(false);
     setNote(null);
-    setSection('stats');
+    setSection('account');
   };
 
   const changed = (next: SyncData, message?: string | null) => {
@@ -166,12 +167,13 @@ export function Dashboard({ user }: { user: ApiUser }) {
     detail = (
       <Card title="Add a youth player">
         <YouthForm
+          bothRoles={hasRole(user, 'coach') && hasRole(user, 'parent')}
           onCancel={() => setAdding(false)}
           onSaved={(next, id, message) => {
             changed(next, message);
             setAdding(false);
             setSelected(id);
-            setSection('manage');
+            setSection('account');
           }}
         />
       </Card>
@@ -180,9 +182,9 @@ export function Dashboard({ user }: { user: ApiUser }) {
     const player: Player = { id: String(current.user.id), name: fullName(current.user) };
     const manageable = current.link !== null && current.user.type === 'youth';
     const sections: { key: Section; label: string }[] = [
+      ...(manageable ? [{ key: 'account' as const, label: 'Account' }] : []),
       { key: 'stats', label: 'Stats' },
       { key: 'heat', label: 'Heat map' },
-      ...(manageable ? [{ key: 'manage' as const, label: 'Manage' }] : []),
     ];
     const shown = sections.some((s) => s.key === section) ? section : 'stats';
     detail = (
@@ -209,7 +211,7 @@ export function Dashboard({ user }: { user: ApiUser }) {
             />
           </View>
         )}
-        {shown === 'manage' && current.link && <ManageYouth youth={current.user} link={current.link} onChanged={changed} />}
+        {shown === 'account' && current.link && <ManageYouth youth={current.user} link={current.link} onChanged={changed} />}
       </View>
     );
   }

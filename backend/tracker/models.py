@@ -55,7 +55,10 @@ class Rebound(PlayerRecord):
 
 
 class PracticeLocation(PhoneRecord):
+    # Who made it. They, or a coach or parent of the player, may have.
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    # Whose practice place it is.
+    player = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
     name = models.CharField(max_length=100)
     # [{"id": ..., "name": ...}], with ids made on the phone; sessions refer to them by these ids.
     custom_shots = models.JSONField(default=list)
@@ -68,7 +71,10 @@ class PracticeLocation(PhoneRecord):
 
 
 class PracticeSession(PhoneRecord):
+    # Who recorded it: the player, or their coach or parent.
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    # Who took the shots. Always the location's player.
+    player = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
     location = models.ForeignKey(PracticeLocation, on_delete=models.CASCADE, related_name='sessions')
     # A practice spot key from the app, or the id of one of the location's custom shots.
     shot = models.CharField(max_length=64)

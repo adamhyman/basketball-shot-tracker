@@ -14,7 +14,8 @@ users or links: accounts are made online (signing up, or POST /api/auth/youth/),
 links. Syncing can edit users and delete links.
 
 A practice session names its location by locationId, or by locationClientId when the phone made the
-location and hasn't learned its id yet.
+location and hasn't learned its id yet. Practice locations and sessions belong to a player (playerId, or the
+user if left off), and the player's coaches and parents can record them too. A session's player is its location's.
 
 The server saves what the user is allowed to change, then answers with everything the user can see that
 changed after the cursor (including the user's own changes, as saved, with their ids and clientIds), and a
@@ -323,12 +324,18 @@ class PracticeLocations(Entity):
     made_by = 'owner'
 
     def visible(self, ctx):
-        return PracticeLocation.objects.filter(owner=ctx.user)
+        return PracticeLocation.objects.filter(player_id__in=ctx.players)
 
     def can_change(self, obj, ctx):
-        return obj.owner_id == ctx.user.pk
+        return obj.player_id in ctx.players
+
+    def for_players(self, ids):
+        return PracticeLocation.objects.filter(player_id__in=ids, deleted=False)
 
     def fields(self, rec, ctx, obj):
+        player_id = rec.get('playerId', obj.player_id if obj else ctx.user.pk)
+        if parse_id(player_id) is None or player_id not in ctx.players:
+            raise Reject('You can\'t record for that player.')
         custom_shots = rec.get('customShots', [])
         if not isinstance(custom_shots, list) or not all(
             isinstance(c, dict) and isinstance(c.get('id'), str) and isinstance(c.get('name'), str)
@@ -336,6 +343,7 @@ class PracticeLocations(Entity):
         ):
             raise Reject('customShots must be a list of {id, name}.')
         return {
+            'player_id': player_id,
             'name': text(rec, 'name', 100),
             'custom_shots': [{'id': c['id'][:64], 'name': c['name'][:100]} for c in custom_shots],
         }
@@ -344,6 +352,7 @@ class PracticeLocations(Entity):
         return {
             'id': obj.id,
             'clientId': obj.client_id,
+            'playerId': obj.player_id,
             'name': obj.name,
             'customShots': obj.custom_shots,
             'updatedAt': to_ms(obj.updated_at),
@@ -356,17 +365,20 @@ class PracticeSessions(Entity):
     made_by = 'owner'
 
     def visible(self, ctx):
-        return PracticeSession.objects.filter(owner=ctx.user)
+        return PracticeSession.objects.filter(player_id__in=ctx.players)
 
     def can_change(self, obj, ctx):
-        return obj.owner_id == ctx.user.pk
+        return obj.player_id in ctx.players
+
+    def for_players(self, ids):
+        return PracticeSession.objects.filter(player_id__in=ids, deleted=False)
 
     def fields(self, rec, ctx, obj):
-        locations = PracticeLocation.objects.filter(owner=ctx.user)
+        locations = PracticeLocation.objects.filter(player_id__in=ctx.players)
         if rec.get('locationId') is not None:
             location = locations.filter(pk=parse_id(rec['locationId']) or 0).first()
         else:
-            location = locations.filter(client_id=client_id_of(rec, 'locationClientId')).first()
+            location = locations.filter(owner=ctx.user, client_id=client_id_of(rec, 'locationClientId')).first()
         if location is None:
             raise Reject('Unknown location.')
         made, attempts = count(rec, 'made'), count(rec, 'attempts')
@@ -374,6 +386,7 @@ class PracticeSessions(Entity):
             raise Reject('made can\'t be more than attempts.')
         return {
             'location': location,
+            'player_id': location.player_id,
             'shot': text(rec, 'shot', 64),
             'made': made,
             'attempts': attempts,
@@ -384,6 +397,7 @@ class PracticeSessions(Entity):
         return {
             'id': obj.id,
             'clientId': obj.client_id,
+            'playerId': obj.player_id,
             'locationId': obj.location_id,
             'shot': obj.shot,
             'made': obj.made,

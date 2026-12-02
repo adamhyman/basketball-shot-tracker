@@ -1,18 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Linking, Platform, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
-import { ageOn, api, ApiError, fullName, showDate, type ApiUser, type UserType } from './api';
+import { ageOn, api, ApiError, fullName, hasRole, pagePath, rolesLabel, showDate, USERNAME_RULES, validUsername, type ApiUser, type Role } from './api';
 import { ProfilePhoto } from './ProfilePhoto';
-import { Button, Card, Choice, Field, Message } from './ui';
-
-const TYPE_LABEL: Record<UserType, string> = { player: 'Player', coach: 'Coach', parent: 'Parent', youth: 'Youth player' };
-
-const ADULT_TYPES: { key: UserType; label: string }[] = [
-  { key: 'player', label: 'Player' },
-  { key: 'coach', label: 'Coach' },
-  { key: 'parent', label: 'Parent' },
-];
+import { Button, Card, Field, Message, RoleCheckboxes } from './ui';
 
 // Matches the server: a youth this old, with a verified email or phone, may switch to an adult account.
 const ADULT_ACCOUNT_AGE = 14;
@@ -28,6 +20,10 @@ function youthNeeds(user: ApiUser) {
   if (!verified) needs.push(user.email ? 'to verify your email (below)' : 'an email address, verified');
   return needs;
 }
+
+// The pages a username gives: a player page for players and youth, and a coach page for coaches.
+const pageRoles = (user: ApiUser) =>
+  (['player', 'coach'] as const).filter((role) => (role === 'player' && user.type === 'youth') || hasRole(user, role));
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
@@ -68,22 +64,26 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
   const [editing, setEditing] = useState(false);
   const [firstName, setFirstName] = useState(user.firstName);
   const [lastName, setLastName] = useState(user.lastName);
+  const [username, setUsername] = useState(user.username ?? '');
   const [email, setEmail] = useState(user.email ?? '');
   const [phone, setPhone] = useState(user.phone ?? '');
-  const [type, setType] = useState<UserType>(user.type);
+  const [roles, setRoles] = useState<Role[]>(user.roles ?? []);
   const [note, setNote] = useState<Note>(null);
   const [busy, setBusy] = useState(false);
 
   const youth = user.type === 'youth';
   const needs = youthNeeds(user);
-  const switching = type !== user.type;
+  // A youth checking any box switches to an adult account.
+  const switching = youth && roles.length > 0;
+  const rolesChanged = roles.join() !== (user.roles ?? []).join();
 
   const startEditing = () => {
     setFirstName(user.firstName);
     setLastName(user.lastName);
+    setUsername(user.username ?? '');
     setEmail(user.email ?? '');
     setPhone(user.phone ?? '');
-    setType(user.type);
+    setRoles(user.roles ?? []);
     setNote(null);
     setEditing(true);
   };
@@ -93,13 +93,21 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
       setNote({ text: 'Keep an email or phone number, so you can log in.', kind: 'error' });
       return;
     }
+    if (username && !validUsername(username)) {
+      setNote({ text: `Usernames are ${USERNAME_RULES.toLowerCase()}`, kind: 'error' });
+      return;
+    }
+    if (!youth && !roles.length) {
+      setNote({ text: 'Check Player, Coach, Parent, or more than one.', kind: 'error' });
+      return;
+    }
     setBusy(true);
     setNote(null);
     try {
       // The account type first: it's the change most likely to be refused, like a youth not old enough yet.
-      if (switching) onSaved(await api.changeAccountType(type));
+      if (rolesChanged && (switching || !youth)) onSaved(await api.changeAccountType(roles));
       const res = await api.save({
-        users: [{ id: user.id, type, firstName, lastName, email, phone, updatedAt: Date.now() }],
+        users: [{ id: user.id, firstName, lastName, username, email, phone, updatedAt: Date.now() }],
       });
       const rejected = res.rejected.find((r) => r.id === user.id);
       if (rejected) {
@@ -130,6 +138,18 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
             <Field label="First name" value={firstName} onChangeText={setFirstName} autoComplete="given-name" />
             <Field label="Last name" value={lastName} onChangeText={setLastName} autoComplete="family-name" />
           </View>
+          <Field
+            label="Username"
+            value={username}
+            // Spaces can't be typed; capitals are kept lowercase.
+            onChangeText={(text) => setUsername(text.replace(/\s/g, '').toLowerCase())}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="username"
+            maxLength={30}
+            placeholder="e.g. sam_lee"
+            hint={`Your page's address ends with it. ${USERNAME_RULES}`}
+          />
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
             <Field
               label="Email"
@@ -142,13 +162,16 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
             />
             <Field label="Phone" value={phone} onChangeText={setPhone} inputMode="tel" autoComplete="tel" />
           </View>
-          <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 6 }}>Account type</Text>
+          <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 2 }}>Account type{youth ? '' : ' (check all that apply)'}</Text>
           {youth && needs.length > 0 ? (
             <Text style={body}>
               At {ADULT_ACCOUNT_AGE} you can switch to your own Player, Coach, or Parent account. You'll need {needs.join(' and ')}.
             </Text>
           ) : (
-            <Choice options={youth ? [{ key: 'youth', label: TYPE_LABEL.youth }, ...ADULT_TYPES] : ADULT_TYPES} value={type} onChange={setType} />
+            <>
+              {youth && <Text style={body}>You're a youth player. To switch to your own adult account, check what you are:</Text>}
+              <RoleCheckboxes value={roles} onChange={setRoles} />
+            </>
           )}
           {youth && switching && (
             <Text style={body}>
@@ -166,6 +189,31 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
           <Row label="Name">
             <Text style={text}>{fullName(user)}</Text>
           </Row>
+          <Row label="Username">
+            {user.username ? (
+              <>
+                <Text style={text}>{user.username}</Text>
+                {pageRoles(user).map((role) => {
+                  const url = pagePath(role, user.username!);
+                  return (
+                    <Text key={role} style={{ color: t.muted, fontSize: 13, marginTop: 4 }}>
+                      Your {role} page:{' '}
+                      {/* On the website, a link that opens in a new tab. The app only knows the path, so it's plain text there. */}
+                      {Platform.OS === 'web' ? (
+                        <Text accessibilityRole="link" style={{ color: t.accent }} onPress={() => Linking.openURL(url)}>
+                          {url}
+                        </Text>
+                      ) : (
+                        <Text selectable>{url}</Text>
+                      )}
+                    </Text>
+                  );
+                })}
+              </>
+            ) : (
+              <Text style={{ color: t.muted, fontSize: 16 }}>Not added. Pick one to get your own page.</Text>
+            )}
+          </Row>
           <Row label="Email">
             {user.email ? (
               <>
@@ -178,7 +226,7 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
           </Row>
           <Row label="Phone">{user.phone ? <Text style={text}>{user.phone}</Text> : empty}</Row>
           <Row label="Account type">
-            <Text style={text}>{TYPE_LABEL[user.type]}</Text>
+            <Text style={text}>{rolesLabel(user)}</Text>
           </Row>
           {user.type === 'youth' && (
             <Row label="Date of birth">
@@ -281,7 +329,7 @@ export function AccountScreen({
           </Text>
           {followers.map((f) => (
             <Text key={f.id} style={{ color: t.text, fontSize: 16, paddingVertical: 4 }}>
-              {fullName(f)} · {TYPE_LABEL[f.type]}
+              {fullName(f)} · {rolesLabel(f)}
             </Text>
           ))}
         </Card>

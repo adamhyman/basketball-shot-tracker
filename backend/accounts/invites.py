@@ -101,6 +101,9 @@ def accept(invite, user):
     """Links the user to the invite's youth as a parent. The invite works once."""
     youth = invite.youth
     invite.delete()
+    if not user.is_parent:
+        user.is_parent = True
+        user.save(update_fields=['is_parent'])
     if not Link.objects.filter(manager=user, member=youth, deleted=False).exists():
         Link.objects.create(
             manager=user, member=youth, role=Link.Role.PARENT,

@@ -15,7 +15,9 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Link, LoginLink, ParentInvite, SentEmail, User, VerificationCode
+from sync.models import next_version
+
+from .models import CoachRequest, Link, LoginLink, Notification, ParentInvite, SentEmail, User, VerificationCode
 
 PASSWORD = 'free-throw-line-15'
 
@@ -29,7 +31,7 @@ class RegisterAndLoginTests(TestCase):
         self.client = APIClient()
 
     def register(self, **data):
-        body = {'firstName': 'Sam', 'lastName': 'Lee', 'type': 'player'} | data
+        body = {'firstName': 'Sam', 'lastName': 'Lee', 'roles': ['player']} | data
         return self.client.post('/api/auth/register/', body, format='json')
 
     def log_in(self, identifier, code=None):
@@ -50,9 +52,19 @@ class RegisterAndLoginTests(TestCase):
         self.assertTrue(res.data['user']['emailVerified'])
         self.assertTrue(res.data['user']['claimed'])
 
-    def test_register_needs_email_or_phone_and_a_known_type(self):
+    def test_register_needs_email_or_phone_and_a_known_role(self):
         self.assertEqual(self.register().status_code, 400)
-        self.assertEqual(self.register(email='a@example.com', type='referee').status_code, 400)
+        self.assertEqual(self.register(email='a@example.com', roles=['referee']).status_code, 400)
+        self.assertEqual(self.register(email='a@example.com', roles=[]).status_code, 400)
+
+    def test_register_with_several_roles(self):
+        self.register(email='sam@example.com', roles=['coach', 'parent'])
+        user = User.objects.get(email='sam@example.com')
+        self.assertEqual((user.type, user.roles), ('adult', ['coach', 'parent']))
+
+    def test_register_with_one_type_from_older_apps(self):
+        self.register(email='sam@example.com', roles=None, type='coach')
+        self.assertEqual(User.objects.get(email='sam@example.com').roles, ['coach'])
 
     def test_log_in_with_a_code(self):
         self.register(email='sam@example.com', phone='(555) 123-4567')
@@ -123,7 +135,7 @@ class RegisterAndLoginTests(TestCase):
         res = self.log_in('sam@example.com')
         me = res.data['user']
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {res.data["token"]}')
-        record = {'id': me['id'], 'type': 'player', 'firstName': 'Samuel', 'lastName': 'Lee',
+        record = {'id': me['id'], 'type': 'adult', 'firstName': 'Samuel', 'lastName': 'Lee',
                   'email': 'new@example.com', 'phone': '555-765-4321', 'updatedAt': T}
         res = self.client.post('/api/sync/', {'cursor': 0, 'changes': {'users': [record]}}, format='json')
         self.assertEqual(res.data['rejected'], [])
@@ -141,7 +153,7 @@ class RegisterAndLoginTests(TestCase):
 
     @override_settings(DEBUG=True)
     def test_test_account_logs_in_with_a_fixed_code_while_developing(self):
-        User.objects.create(email='q', type='coach')
+        User.objects.create(email='q', is_coach=True)
         res = self.client.post('/api/auth/code/verify/', {'identifier': 'q', 'code': '000000'}, format='json')
         self.assertEqual(res.status_code, 200)
         with override_settings(DEBUG=False):
@@ -153,7 +165,7 @@ class VerifyEmailTests(TestCase):
     """For a changed email: logging in with a code verifies the address the code went to."""
 
     def setUp(self):
-        self.user = User.objects.create_user('sam@example.com', type='coach', claimed=True)
+        self.user = User.objects.create_user('sam@example.com', is_coach=True, claimed=True)
         self.client = APIClient()
         self.client.force_authenticate(self.user)
         self.client.post('/api/auth/verify-email/start/')
@@ -181,11 +193,11 @@ class AddedPlayerTests(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        coach = User.objects.create_user('coach@example.com', PASSWORD, type='coach')
+        coach = User.objects.create_user('coach@example.com', PASSWORD, is_coach=True)
         self.player = User.objects.create_user('kid@example.com', None, first_name='Kid', created_by=coach)
 
     def test_added_player_cant_register_but_logs_in_with_a_code(self):
-        res = self.client.post('/api/auth/register/', {'type': 'player', 'email': 'kid@example.com'}, format='json')
+        res = self.client.post('/api/auth/register/', {'roles': ['player'], 'email': 'kid@example.com'}, format='json')
         self.assertEqual(res.status_code, 409)
         self.assertIn('Log in with a code', res.data['error'])
         self.assertFalse(self.player.claimed)
@@ -218,7 +230,7 @@ def client_for(user):
 @override_settings(APP_LOGIN_URL='shottracker://login')
 class LoginLinkTests(TestCase):
     def setUp(self):
-        self.parent = User.objects.create_user('parent@example.com', PASSWORD, type='parent')
+        self.parent = User.objects.create_user('parent@example.com', PASSWORD, is_parent=True)
         self.parent_client = client_for(self.parent)
         res = self.parent_client.post('/api/auth/youth/', {
             'firstName': 'Kid', 'lastName': 'Lee', 'birthDate': '2015-04-01', 'email': 'kid@example.com',
@@ -282,7 +294,7 @@ class LoginLinkTests(TestCase):
             self.assertEqual(self.use(token).status_code, 400, token)
 
     def test_only_the_childs_parent_can_make_a_link(self):
-        stranger = User.objects.create_user('stranger@example.com', PASSWORD, type='parent')
+        stranger = User.objects.create_user('stranger@example.com', PASSWORD, is_parent=True)
         self.assertEqual(self.make_link(client_for(stranger)).status_code, 403)
         self.assertEqual(APIClient().post('/api/auth/login-links/', {'userId': self.kid.pk}).status_code, 401)
         self.assertEqual(self.make_link(user_id='kid').status_code, 403)
@@ -292,17 +304,17 @@ class LoginLinkTests(TestCase):
         self.assertEqual(self.make_link().status_code, 403)
 
     def test_coaches_and_non_youth_cant_get_links(self):
-        coach = User.objects.create_user('coach@example.com', PASSWORD, type='coach')
+        coach = User.objects.create_user('coach@example.com', PASSWORD, is_coach=True)
         Link.objects.create(manager=coach, member=self.kid, role='coach', updated_at=timezone.now(), version=0)
         self.assertEqual(self.make_link(client_for(coach)).status_code, 403)
-        User.objects.filter(pk=self.kid.pk).update(type='player')
+        User.objects.filter(pk=self.kid.pk).update(type='adult')
         self.assertEqual(self.make_link().status_code, 403)
 
 
 @override_settings(APP_INVITE_URL='shottracker://invite', WEB_APP_URL='https://web.example.com')
 class YouthAndParentInviteTests(TestCase):
     def setUp(self):
-        self.coach = User.objects.create_user('coach@example.com', PASSWORD, type='coach', first_name='Pat', last_name='Coach')
+        self.coach = User.objects.create_user('coach@example.com', PASSWORD, is_coach=True, first_name='Pat', last_name='Coach')
 
     def add_youth(self, user=None, expect=201, **fields):
         """Adds a youth as the app does. Returns the youth's id, or the response if it isn't a 201."""
@@ -327,6 +339,15 @@ class YouthAndParentInviteTests(TestCase):
     def accept(self, user, token):
         return client_for(user).post('/api/auth/parent-invites/accept/', {'token': token}, format='json')
 
+    def test_coach_or_parent_gives_a_youth_a_username(self):
+        youth_id = self.add_youth(username='Kid_Lee')
+        self.assertEqual(User.objects.get(pk=youth_id).username, 'kid_lee')
+        self.assertEqual(client_for(self.coach).get('/api/people/player/kid_lee/').status_code, 200)
+        self.assertEqual(self.edit(self.coach, youth_id, username='kid-lee-2')['rejected'], [])
+        self.assertEqual(User.objects.get(pk=youth_id).username, 'kid-lee-2')
+        res = self.add_youth(expect=400, firstName='Other', username='kid-lee-2')
+        self.assertEqual(res.data['error'], 'That username is taken.')
+
     def test_youth_cant_register_themselves(self):
         res = APIClient().post('/api/auth/register/', {
             'firstName': 'Kid', 'type': 'youth', 'email': 'kid@example.com', 'password': PASSWORD,
@@ -334,7 +355,7 @@ class YouthAndParentInviteTests(TestCase):
         self.assertEqual(res.status_code, 400)
 
     def test_only_coaches_and_parents_can_add_youth(self):
-        player = User.objects.create_user('player@example.com', PASSWORD, type='player')
+        player = User.objects.create_user('player@example.com', PASSWORD, is_player=True)
         res = self.add_youth(player, expect=403)
         self.assertEqual(res.data['error'], 'Only coaches and parents can add youth players.')
         self.assertEqual(User.objects.filter(type='youth').count(), 0)
@@ -345,7 +366,7 @@ class YouthAndParentInviteTests(TestCase):
         self.assertEqual((link.manager, link.role, link.deleted), (self.coach, 'coach', False))
         self.assertEqual(User.objects.get(pk=kid).created_by, self.coach)
 
-        parent = User.objects.create_user('parent@example.com', PASSWORD, type='parent')
+        parent = User.objects.create_user('parent@example.com', PASSWORD, is_parent=True)
         self.assertEqual(Link.objects.get(member_id=self.add_youth(parent)).role, 'parent')
 
     def test_adding_a_youth_returns_them_and_their_link(self):
@@ -383,7 +404,7 @@ class YouthAndParentInviteTests(TestCase):
         self.assertNotIn('email', info.data['youth'])
 
         # The parent signs up, then accepts.
-        res = APIClient().post('/api/auth/register/', {'firstName': 'Mom', 'type': 'parent', 'email': 'mom@example.com'}, format='json')
+        res = APIClient().post('/api/auth/register/', {'firstName': 'Mom', 'roles': ['parent'], 'email': 'mom@example.com'}, format='json')
         self.assertEqual(res.status_code, 201)
         mom = User.objects.get(email='mom@example.com')
         res = self.accept(mom, token)
@@ -400,8 +421,23 @@ class YouthAndParentInviteTests(TestCase):
         # The invite works once.
         self.assertEqual(self.accept(mom, token).status_code, 400)
 
+    def test_coach_and_parent_says_which_they_are(self):
+        both = User.objects.create_user('both@example.com', PASSWORD, is_coach=True, is_parent=True)
+        res = self.add_youth(both, expect=400)
+        self.assertIn('coach or their parent', res.data['error'])
+        kid = self.add_youth(both, role='parent')
+        self.assertEqual(Link.objects.get(manager=both, member_id=kid).role, 'parent')
+        self.add_youth(expect=400, role='parent')
+
+    def test_accepting_an_invite_makes_you_a_parent(self):
+        player = User.objects.create_user('pat@example.com', PASSWORD, is_player=True)
+        self.add_youth(parentEmail='pat@example.com')
+        self.assertEqual(self.accept(player, self.invite_token()).status_code, 200)
+        player.refresh_from_db()
+        self.assertEqual(player.roles, ['player', 'parent'])
+
     def test_existing_parent_account_is_asked_to_connect(self):
-        dad = User.objects.create_user('dad@example.com', PASSWORD, type='parent')
+        dad = User.objects.create_user('dad@example.com', PASSWORD, is_parent=True)
         kid = self.add_youth(parentEmail='dad@example.com')
         self.assertIn('connect your Shot Tracker account', mail.outbox[-1].body)
         token = self.invite_token()
@@ -424,7 +460,7 @@ class YouthAndParentInviteTests(TestCase):
         self.assertEqual(res['rejected'], [])
         self.assertEqual(mail.outbox[-1].to, ['new@example.com'])
         new = self.invite_token()
-        parent = User.objects.create_user('p@example.com', PASSWORD, type='parent')
+        parent = User.objects.create_user('p@example.com', PASSWORD, is_parent=True)
         self.assertEqual(self.accept(parent, old).status_code, 400)
         self.assertEqual(self.accept(parent, new).status_code, 200)
 
@@ -481,7 +517,7 @@ class YouthAndParentInviteTests(TestCase):
         self.assertContains(page, f'shottracker://invite?token={token}')
         self.assertContains(page, f'https://web.example.com/invite?token={token}')
 
-        parent = User.objects.create_user('p@example.com', PASSWORD, type='parent', phone='+15552223333')
+        parent = User.objects.create_user('p@example.com', PASSWORD, is_parent=True, phone='+15552223333')
         self.assertEqual(self.accept(parent, token).status_code, 200)
 
     def test_resending_an_email_invite(self):
@@ -497,7 +533,7 @@ class YouthAndParentInviteTests(TestCase):
 
     def test_only_the_youths_managers_can_send_invites(self):
         kid = self.add_youth(parentEmail='mom@example.com')
-        stranger = User.objects.create_user('s@example.com', PASSWORD, type='coach')
+        stranger = User.objects.create_user('s@example.com', PASSWORD, is_coach=True)
         for youth_id in [kid, str(kid), 'kid']:
             res = client_for(stranger).post('/api/auth/parent-invites/', {'youthId': youth_id, 'via': 'email'}, format='json')
             self.assertEqual(res.status_code, 403)
@@ -505,7 +541,7 @@ class YouthAndParentInviteTests(TestCase):
     def test_expired_or_wrong_invite_fails(self):
         self.add_youth(parentEmail='mom@example.com')
         token = self.invite_token()
-        parent = User.objects.create_user('p@example.com', PASSWORD, type='parent')
+        parent = User.objects.create_user('p@example.com', PASSWORD, is_parent=True)
         for bad in ['nope', '', None, 'x' * 500]:
             self.assertEqual(self.accept(parent, bad).status_code, 400, bad)
         ParentInvite.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
@@ -519,7 +555,7 @@ def years_ago(years, days=0):
 
 class AccountTypeTests(TestCase):
     def setUp(self):
-        self.parent = User.objects.create_user('parent@example.com', PASSWORD, type='parent')
+        self.parent = User.objects.create_user('parent@example.com', PASSWORD, is_parent=True)
         res = client_for(self.parent).post('/api/auth/youth/', {
             'firstName': 'Kid', 'birthDate': years_ago(14), 'email': 'kid@example.com', 'parentEmail': 'p@example.com',
         }, format='json')
@@ -528,21 +564,22 @@ class AccountTypeTests(TestCase):
     def switch(self, user, **body):
         return client_for(user).post('/api/auth/account-type/', body, format='json')
 
-    def test_adults_switch_between_player_coach_and_parent(self):
-        for new_type in ['coach', 'player', 'parent']:
-            res = self.switch(self.parent, type=new_type)
+    def test_adults_choose_any_of_player_coach_and_parent(self):
+        for roles in [['coach'], ['player', 'parent'], ['player', 'coach', 'parent']]:
+            res = self.switch(self.parent, roles=roles)
             self.assertEqual(res.status_code, 200)
-            self.assertEqual(res.data['type'], new_type)
-        self.assertEqual(self.switch(self.parent, type='youth').status_code, 400)
-        self.assertEqual(self.switch(self.parent, type='referee').status_code, 400)
+            self.assertEqual((res.data['type'], res.data['roles']), ('adult', roles))
+        self.assertEqual(self.switch(self.parent, roles=[]).status_code, 400)
+        self.assertEqual(self.switch(self.parent, roles=['youth']).status_code, 400)
+        self.assertEqual(self.switch(self.parent, roles=['referee']).status_code, 400)
 
     def test_youth_switches_at_14_with_a_verified_email(self):
         User.objects.filter(pk=self.kid.pk).update(email_verified=True)
         self.kid.refresh_from_db()
-        res = self.switch(self.kid, type='player')
+        res = self.switch(self.kid, roles=['player'])
         self.assertEqual(res.status_code, 200)
         self.kid.refresh_from_db()
-        self.assertEqual(self.kid.type, 'player')
+        self.assertEqual((self.kid.type, self.kid.roles), ('adult', ['player']))
         # They run the account now, and log in with codes to their email.
         self.assertTrue(self.kid.claimed)
         self.assertIsNone(self.kid.parent_email)
@@ -550,18 +587,18 @@ class AccountTypeTests(TestCase):
         self.assertTrue(Link.objects.filter(manager=self.parent, member=self.kid, deleted=False).exists())
 
     def test_youth_needs_a_verified_email_or_phone(self):
-        res = self.switch(self.kid, type='player')
+        res = self.switch(self.kid, roles=['player'])
         self.assertEqual(res.status_code, 403)
         self.assertIn('Verify', res.data['error'])
         User.objects.filter(pk=self.kid.pk).update(phone='+15551234567', phone_verified=True)
         self.kid.refresh_from_db()
-        self.assertEqual(self.switch(self.kid, type='coach').status_code, 200)
+        self.assertEqual(self.switch(self.kid, roles=['coach']).status_code, 200)
 
     def test_youth_under_14_cant_switch(self):
         User.objects.filter(pk=self.kid.pk).update(email_verified=True, birth_date=years_ago(14, days=-1))
         self.kid.refresh_from_db()
         self.assertEqual(self.kid.age, 13)
-        res = self.switch(self.kid, type='player')
+        res = self.switch(self.kid, roles=['player'])
         self.assertEqual(res.status_code, 403)
         self.assertEqual(User.objects.get(pk=self.kid.pk).type, 'youth')
 
@@ -583,7 +620,7 @@ class ProfilePhotoTests(TestCase):
     PNG = base64.b64encode(b'\x89PNG\r\n\x1a\n' + b'\0' * 100).decode()
 
     def setUp(self):
-        self.user = User.objects.create_user('pat@example.com', 'pw-12345678', type='parent')
+        self.user = User.objects.create_user('pat@example.com', 'pw-12345678', is_parent=True)
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
@@ -663,7 +700,7 @@ class SentEmailTests(TestCase):
         recording = {'default': {'BACKEND': 'accounts.mail.ConsoleBackend', 'OPTIONS': {'stream': io.StringIO()}}}
         client = APIClient()
         with override_settings(MAILERS=recording), self.captureOnCommitCallbacks(execute=True):
-            body = {'firstName': 'Pat', 'lastName': 'Lee', 'type': 'parent', 'email': 'pat@example.com'}
+            body = {'firstName': 'Pat', 'lastName': 'Lee', 'roles': ['parent'], 'email': 'pat@example.com'}
             client.post('/api/auth/register/', body, format='json')
             parent = User.objects.get(email='pat@example.com')
             client.force_authenticate(parent)
@@ -679,3 +716,149 @@ class SentEmailTests(TestCase):
             ('login_code', 'pat@example.com', parent),
             ('parent_invite', 'other-parent@example.com', parent),
         ])
+
+
+class UsernameTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user('sam@example.com', None, first_name='Sam', is_player=True)
+
+    def set_username(self, username, user=None, updated_at=T):
+        user = user or self.user
+        record = {'id': user.pk, 'firstName': user.first_name, 'lastName': '', 'email': user.email,
+                  'username': username, 'updatedAt': updated_at}
+        return client_for(user).post('/api/sync/', {'cursor': 0, 'changes': {'users': [record]}}, format='json').data
+
+    def test_set_by_editing_your_profile_and_kept_lowercase(self):
+        self.assertEqual(self.set_username(' Sam_Lee-3 ')['rejected'], [])
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.username, 'sam_lee-3')
+        self.assertEqual(client_for(self.user).get('/api/auth/me/').data['username'], 'sam_lee-3')
+
+    def test_no_spaces_or_odd_characters_and_three_to_thirty_long(self):
+        for bad in ['sam lee', 'sam.lee', 'sam!', 'sa', 'x' * 31, 'säm']:
+            rejected = self.set_username(bad)['rejected']
+            self.assertEqual(len(rejected), 1, bad)
+            self.assertIn('no spaces', rejected[0]['reason'])
+
+    def test_taken_whatever_the_case(self):
+        other = User.objects.create_user('pat@example.com', None, first_name='Pat')
+        self.set_username('hooper', other)
+        self.assertEqual(self.set_username('HOOPER')['rejected'][0]['reason'], 'That username is taken.')
+
+    def test_left_alone_by_edits_without_it_and_cleared_when_blank(self):
+        self.set_username('hooper')
+        record = {'id': self.user.pk, 'firstName': 'Samuel', 'lastName': '', 'email': self.user.email, 'updatedAt': T + 1}
+        client_for(self.user).post('/api/sync/', {'cursor': 0, 'changes': {'users': [record]}}, format='json')
+        self.user.refresh_from_db()
+        self.assertEqual((self.user.first_name, self.user.username), ('Samuel', 'hooper'))
+        self.set_username('', updated_at=T + 2)
+        self.user.refresh_from_db()
+        self.assertIsNone(self.user.username)
+
+
+class ProfilePageAndCoachRequestTests(TestCase):
+    def setUp(self):
+        self.coach = User.objects.create_user(
+            'coach@example.com', None, first_name='Pat', last_name='Coach', is_coach=True, username='coachpat'
+        )
+        self.parent = User.objects.create_user('parent@example.com', None, first_name='Alex', is_parent=True)
+        self.kid = User.objects.create_user(
+            'kid@example.com', None, first_name='Kid', last_name='Lee', type=User.Type.YOUTH, username='kidlee'
+        )
+        Link.objects.create(manager=self.parent, member=self.kid, role=Link.Role.PARENT, updated_at=timezone.now(), version=next_version())
+
+    def page(self, role, username, user=None):
+        return (client_for(user) if user else APIClient()).get(f'/api/people/{role}/{username}/')
+
+    def ask(self, user=None, youth=None):
+        return client_for(user or self.parent).post(
+            '/api/coach-requests/', {'coachId': self.coach.pk, 'youthId': (youth or self.kid).pk}, format='json'
+        )
+
+    def answer(self, request_id, answer, user=None):
+        return client_for(user or self.coach).post(f'/api/coach-requests/{request_id}/', {'answer': answer}, format='json')
+
+    def notifications(self, user):
+        return client_for(user).get('/api/notifications/').data
+
+    def test_pages_by_username_and_role(self):
+        res = self.page('coach', 'CoachPat')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['user']['firstName'], 'Pat')
+        self.assertEqual(res.data['events'], [])
+        self.assertNotIn('email', res.data['user'])
+        # A youth is a player, and shows only their last initial.
+        res = self.page('player', 'kidlee')
+        self.assertEqual(res.data['user']['lastName'], 'L.')
+        self.assertFalse(res.data['canSeeStats'])
+        self.assertTrue(self.page('player', 'kidlee', self.parent).data['canSeeStats'])
+        self.assertEqual(self.page('player', 'coachpat').status_code, 404)
+        self.assertEqual(self.page('coach', 'kidlee').status_code, 404)
+        self.assertEqual(self.page('coach', 'nobody').status_code, 404)
+        self.assertEqual(self.page('referee', 'coachpat').status_code, 404)
+
+    def test_parent_sees_their_children_on_a_coach_page(self):
+        children = self.page('coach', 'coachpat', self.parent).data['children']
+        self.assertEqual(children, [{'id': self.kid.pk, 'name': 'Kid Lee', 'coached': False, 'requestId': None}])
+        request_id = self.ask().data['id']
+        self.assertEqual(self.page('coach', 'coachpat', self.parent).data['children'][0]['requestId'], request_id)
+        self.assertNotIn('children', self.page('coach', 'coachpat').data)
+
+    def test_coach_accepts_from_notifications_and_is_linked(self):
+        res = self.ask()
+        self.assertEqual(res.status_code, 201, res.data)
+        mine = self.notifications(self.coach)
+        self.assertEqual(mine['unread'], 1)
+        note = mine['notifications'][0]
+        self.assertEqual((note['kind'], note['coachRequest']['youth']['firstName']), ('coach_request', 'Kid'))
+        # Reading them doesn't clear a request still waiting for an answer.
+        client_for(self.coach).post('/api/notifications/read/')
+        self.assertEqual(self.notifications(self.coach)['unread'], 1)
+
+        res = self.answer(note['coachRequest']['id'], 'accept')
+        self.assertEqual(res.data['status'], 'accepted')
+        self.assertTrue(Link.objects.filter(manager=self.coach, member=self.kid, role='coach', deleted=False).exists())
+        self.assertEqual(self.notifications(self.coach)['unread'], 0)
+        told = self.notifications(self.parent)
+        self.assertEqual(told['unread'], 1)
+        self.assertEqual(told['notifications'][0]['coachRequest']['status'], 'accepted')
+        self.assertTrue(self.page('coach', 'coachpat', self.parent).data['children'][0]['coached'])
+        self.assertEqual(self.ask().status_code, 400)
+        self.assertEqual(self.answer(note['coachRequest']['id'], 'deny').status_code, 409)
+
+    def test_coach_denies(self):
+        request_id = self.ask().data['id']
+        self.assertEqual(self.answer(request_id, 'deny').data['status'], 'denied')
+        self.assertFalse(Link.objects.filter(manager=self.coach, member=self.kid).exists())
+        self.assertEqual(self.notifications(self.parent)['notifications'][0]['coachRequest']['status'], 'denied')
+        # They can ask again.
+        self.assertEqual(self.ask().status_code, 201)
+
+    def test_one_request_at_a_time_and_parent_can_cancel(self):
+        request_id = self.ask().data['id']
+        self.assertEqual(self.ask().status_code, 409)
+        res = client_for(self.parent).delete(f'/api/coach-requests/{request_id}/')
+        self.assertEqual(res.data['status'], 'canceled')
+        self.assertEqual(self.notifications(self.coach)['notifications'], [])
+        self.assertEqual(self.ask().status_code, 201)
+
+    def test_only_a_parent_of_the_child_asks_and_only_the_coach_answers(self):
+        stranger = User.objects.create_user('x@example.com', None, is_parent=True)
+        self.assertEqual(self.ask(stranger).status_code, 403)
+        # A coach of the child isn't their parent.
+        other_coach = User.objects.create_user('c2@example.com', None, is_coach=True, is_parent=True)
+        Link.objects.create(manager=other_coach, member=self.kid, role=Link.Role.COACH, updated_at=timezone.now(), version=next_version())
+        self.assertEqual(self.ask(other_coach).status_code, 403)
+        request_id = self.ask().data['id']
+        self.assertEqual(self.answer(request_id, 'accept', self.parent).status_code, 403)
+        self.assertEqual(self.answer(request_id, 'accept', stranger).status_code, 404)
+        self.assertEqual(client_for(self.coach).delete(f'/api/coach-requests/{request_id}/').status_code, 403)
+        self.assertEqual(self.answer(request_id, 'maybe').status_code, 400)
+        self.assertEqual(CoachRequest.objects.get().status, 'pending')
+
+    def test_not_a_coach(self):
+        self.coach.is_coach = False
+        self.coach.save()
+        self.assertEqual(self.ask().status_code, 404)
+        self.assertEqual(self.page('coach', 'coachpat').status_code, 404)
+        self.assertEqual(Notification.objects.count(), 0)

@@ -12,6 +12,8 @@ import {
   spotsLabel,
   toIsoDate,
   typeDate,
+  USERNAME_RULES,
+  validUsername,
   type Availability,
   type CalendarDay,
   type CoachEvent,
@@ -20,19 +22,19 @@ import {
   type HolidayOption,
   type Ranges,
 } from './api';
-import { Button, Card, Choice, confirm, copy, Field, Message } from './ui';
+import { Button, Card, Checkbox, Choice, confirm, copy, Field, Message } from './ui';
 
 // The grid shows half hours from 5 AM to 11 PM.
 const FIRST_MINUTE = 5 * 60;
 const STEP = 30;
 const ROWS = (23 * 60 - FIRST_MINUTE) / STEP;
 
-const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const ANY_COLOR = '#2f9e44';
 
-type Section = 'calendar' | 'events' | 'locations';
+type Section = 'mine' | 'calendar' | 'events' | 'locations';
 
 // The app on Android, or the website in a browser on an Android phone.
 const ON_ANDROID = Platform.OS === 'android' || (Platform.OS === 'web' && /android/i.test(navigator.userAgent));
@@ -67,9 +69,30 @@ const MAP_LINKS: { label: string; url: string; icon: ImageSourcePropType }[] = [
       ]),
 ];
 
+/** Google Maps and Apple Maps links for an address. */
+export function MapLinks({ address }: { address: string }) {
+  const { t } = useTheme();
+  return (
+    <View style={{ flexDirection: 'row', gap: 16, marginTop: 4 }}>
+      {MAP_LINKS.map(({ label, url, icon }) => (
+        <Pressable
+          key={label}
+          accessibilityRole="link"
+          accessibilityLabel={`Open in ${label}`}
+          onPress={() => Linking.openURL(url + encodeURIComponent(address))}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+        >
+          <Image source={icon} style={{ width: 29, height: 30 }} accessibilityIgnoresInvertColors />
+          <Text style={{ color: t.accent }}>{label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 // The calendar holds everything about when the coach is available: dates, weekly hours, and days off.
 const SECTIONS: { key: Section; label: string }[] = [
-  { key: 'calendar', label: 'Calendar' },
+  { key: 'calendar', label: 'Availability' },
   { key: 'events', label: 'Events' },
   { key: 'locations', label: 'Locations' },
 ];
@@ -133,10 +156,10 @@ export function parseTime(text: string) {
 }
 
 // Dates as YYYY-MM-DD, worked out in UTC so the time zone can't shift the day.
-const isoDate = (d: Date) => d.toISOString().slice(0, 10);
-const addDays = (iso: string, days: number) => isoDate(new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000));
-const weekdayOf = (iso: string) => (new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7; // Monday is 0
-const todayIso = () => {
+export const isoDate = (d: Date) => d.toISOString().slice(0, 10);
+export const addDays = (iso: string, days: number) => isoDate(new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000));
+export const weekdayOf = (iso: string) => (new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7; // Monday is 0
+export const todayIso = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 };
@@ -387,20 +410,7 @@ function Locations({ locations, onChanged }: { locations: CoachLocation[]; onCha
               {!!l.address && (
                 <>
                   <Text style={{ color: t.muted, marginTop: 2 }}>{l.address}</Text>
-                  <View style={{ flexDirection: 'row', gap: 16, marginTop: 4 }}>
-                    {MAP_LINKS.map(({ label, url, icon }) => (
-                      <Pressable
-                        key={label}
-                        accessibilityRole="link"
-                        accessibilityLabel={`Open in ${label}`}
-                        onPress={() => Linking.openURL(url + encodeURIComponent(l.address))}
-                        style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                      >
-                        <Image source={icon} style={{ width: 29, height: 30 }} accessibilityIgnoresInvertColors />
-                        <Text style={{ color: t.accent }}>{label}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
+                  <MapLinks address={l.address} />
                 </>
               )}
             </View>
@@ -756,6 +766,7 @@ function EventForm({
 }) {
   const { t, styles } = useTheme();
   const [title, setTitle] = useState(event?.title ?? '');
+  const [slug, setSlug] = useState(event?.slug ?? '');
   const [date, setDate] = useState(event ? showDate(event.date) : '');
   const [start, setStart] = useState(event ? timeLabel(event.start) : '');
   const [end, setEnd] = useState(event ? timeLabel(event.end) : '');
@@ -791,14 +802,16 @@ function EventForm({
                     ? "Reserved spots can't be more than the number of people."
                     : numbers.minAge !== null && numbers.maxAge !== null && numbers.minAge > numbers.maxAge
                       ? 'The youngest age has to be at or below the oldest age.'
-                      : null;
+                      : slug && !validUsername(slug)
+                        ? `Link names are ${USERNAME_RULES.toLowerCase()}`
+                        : null;
     if (problem) {
       setError(problem);
       return;
     }
     setBusy(true);
     setError(null);
-    const fields = { title, description, date: isoDay!, start: startMinutes!, end: endMinutes!, locationId: locationId!, ...numbers };
+    const fields = { title, slug: slug || null, description, date: isoDay!, start: startMinutes!, end: endMinutes!, locationId: locationId!, ...numbers };
     try {
       if (event) await api.editEvent(event.id, fields);
       else await api.addEvent(fields);
@@ -814,6 +827,17 @@ function EventForm({
     <View style={{ marginTop: 12, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: t.border }}>
       <Message text={error} />
       <Field label="Title" value={title} onChangeText={setTitle} placeholder="Basketball Skills Clinic" />
+      <Field
+        label="Link name (optional)"
+        value={slug}
+        // Spaces can't be typed; capitals are kept lowercase.
+        onChangeText={(text) => setSlug(text.replace(/\s/g, '').toLowerCase())}
+        autoCapitalize="none"
+        autoCorrect={false}
+        maxLength={30}
+        placeholder="e.g. summer-camp-2027"
+        hint={`Gives the sign-up page a link like /event/${slug || 'summer-camp-2027'}. ${USERNAME_RULES}`}
+      />
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
         <Field label="Date" value={date} onChangeText={(text) => setDate(typeDate(text))} placeholder="MM/DD/YYYY" inputMode="numeric" />
         <Field label="Starts" value={start} onChangeText={setStart} placeholder="2:00 PM" />
@@ -946,52 +970,6 @@ function Events({ locations, version, onChanged }: { locations: CoachLocation[];
         </View>
       )}
     </Card>
-  );
-}
-
-// In a row of columns, each checkbox takes at least 300px of width; on its own, it's just as tall as its text.
-const IN_COLUMNS = { flexBasis: 300, flexGrow: 1 };
-
-function Checkbox({
-  checked,
-  label,
-  detail,
-  onPress,
-  inColumns = false,
-}: {
-  checked: boolean;
-  label: string;
-  detail?: string;
-  onPress: () => void;
-  inColumns?: boolean;
-}) {
-  const { t } = useTheme();
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked }}
-      style={[{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 }, inColumns && IN_COLUMNS]}
-    >
-      <View
-        style={{
-          width: 20,
-          height: 20,
-          borderRadius: 4,
-          borderWidth: 2,
-          borderColor: checked ? '#1971c2' : t.border,
-          backgroundColor: checked ? '#1971c2' : 'transparent',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {checked && <Text style={{ color: '#fff', fontSize: 13, fontWeight: '800', lineHeight: 15 }}>✓</Text>}
-      </View>
-      <Text style={{ color: t.text, fontSize: 15, flexShrink: 1 }}>
-        {label}
-        {detail && <Text style={{ color: t.muted }}> · {detail}</Text>}
-      </Text>
-    </Pressable>
   );
 }
 
@@ -1165,7 +1143,8 @@ function DaysOff({ availability, onSaved }: { availability: Availability; onSave
   );
 }
 
-export function AvailabilityScreen() {
+// myCalendar: for a coach who's also a player or parent, their own calendar, as the first section.
+export function AvailabilityScreen({ myCalendar }: { myCalendar?: React.ReactNode }) {
   const { t } = useTheme();
   const [availability, setAvailability] = useState<Availability | null>(null);
   const [locations, setLocations] = useState<CoachLocation[] | null>(null);
@@ -1174,7 +1153,7 @@ export function AvailabilityScreen() {
   const [version, setVersion] = useState(0);
   // Bumped when locations change, which can change the weekly hours, so that grid starts over.
   const [weeklyKey, setWeeklyKey] = useState(0);
-  const [section, setSection] = useState<Section>('calendar');
+  const [section, setSection] = useState<Section>(myCalendar ? 'mine' : 'calendar');
   const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   const load = useCallback(async () => {
@@ -1224,7 +1203,7 @@ export function AvailabilityScreen() {
   return (
     <View style={{ maxWidth: 860, width: '100%', alignSelf: 'center', gap: 16 }}>
       <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>Schedule</Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12, display: section === 'mine' ? 'none' : 'flex' }}>
         <Text style={{ color: t.mutedStrong }}>Times are in {availability.timezone.replace(/_/g, ' ')}.</Text>
         {deviceZone && deviceZone !== availability.timezone && (
           <Button
@@ -1235,8 +1214,9 @@ export function AvailabilityScreen() {
         )}
       </View>
       <Message text={error} />
-      <Choice options={SECTIONS} value={section} onChange={setSection} />
+      <Choice options={myCalendar ? [{ key: 'mine', label: 'My calendar' }, ...SECTIONS] : SECTIONS} value={section} onChange={setSection} />
       {/* Hidden rather than removed, so switching sections keeps unsaved changes. */}
+      {myCalendar && <View style={{ display: section === 'mine' ? 'flex' : 'none' }}>{myCalendar}</View>}
       <View style={{ gap: 16, display: section === 'calendar' ? 'flex' : 'none' }}>
         <SpecificDates version={version} locations={locations} />
         <WeeklyHours key={weeklyKey} availability={availability} locations={locations} onSaved={saved} />

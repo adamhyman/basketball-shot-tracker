@@ -39,6 +39,25 @@ def normalize_phone(value):
     return phone
 
 
+LINK_NAME_PATTERN = re.compile(r'[a-z0-9_-]{3,30}')
+
+
+def normalize_link_name(value, what='Usernames'):
+    """Lowercased, or None when blank: the end of a page's address, like a username in /coach/<username> or an
+    event's link name in /event/<slug>. Raises ValidationError if it breaks the rules."""
+    value = (value or '').strip().lower()
+    if not value:
+        return None
+    if not LINK_NAME_PATTERN.fullmatch(value):
+        raise ValidationError(f'{what} are 3 to 30 letters, numbers, underscores (_), or hyphens (-), with no spaces.')
+    return value
+
+
+def normalize_username(value):
+    """The user's page addresses are /player/<username> and /coach/<username>."""
+    return normalize_link_name(value)
+
+
 class UserManager(BaseUserManager):
     use_in_migrations = True
 
@@ -57,17 +76,23 @@ class UserManager(BaseUserManager):
 
 class User(AbstractBaseUser, PermissionsMixin):
     class Type(models.TextChoices):
-        PLAYER = 'player', 'Player'
-        COACH = 'coach', 'Coach'
+        ADULT = 'adult', 'Adult'
         YOUTH = 'youth', 'Youth'
-        PARENT = 'parent', 'Parent'
+
+    # What an adult can be, any or all at once. A youth is a player, added by a coach or parent.
+    ROLES = ('player', 'coach', 'parent')
 
     first_name = models.CharField(max_length=150, blank=True)
     last_name = models.CharField(max_length=150, blank=True)
     # Either one can be used to log in, so each must be unique when set.
     email = models.EmailField(unique=True, null=True, blank=True)
     phone = models.CharField(max_length=16, unique=True, null=True, blank=True)
-    type = models.CharField(max_length=10, choices=Type.choices, default=Type.PLAYER)
+    # Optional. Their pages are /player/<username> and /coach/<username>. Always lowercase, see normalize_username.
+    username = models.CharField(max_length=30, unique=True, null=True, blank=True)
+    type = models.CharField(max_length=10, choices=Type.choices, default=Type.ADULT)
+    is_player = models.BooleanField(default=False)
+    is_coach = models.BooleanField(default=False)
+    is_parent = models.BooleanField(default=False)
     email_verified = models.BooleanField(default=False)
     phone_verified = models.BooleanField(default=False)
     # Youth only: their parent's contact, entered by the coach or parent who manages them.
@@ -100,6 +125,14 @@ class User(AbstractBaseUser, PermissionsMixin):
         return f'{self.first_name} {self.last_name}'.strip()
 
     @property
+    def roles(self):
+        return [role for role in self.ROLES if getattr(self, f'is_{role}')]
+
+    def set_roles(self, roles):
+        for role in self.ROLES:
+            setattr(self, f'is_{role}', role in roles)
+
+    @property
     def age(self):
         """Whole years old today, or None without a date of birth."""
         if self.birth_date is None:
@@ -122,6 +155,8 @@ class User(AbstractBaseUser, PermissionsMixin):
             'firstName': self.first_name,
             'lastName': self.last_name,
             'type': self.type,
+            'roles': self.roles,
+            'username': self.username,
         }
         if full:
             data |= {
@@ -172,6 +207,75 @@ class Link(SyncedModel):
             'role': self.role,
             'updatedAt': round(self.updated_at.timestamp() * 1000),
             'deleted': self.deleted,
+        }
+
+
+class CoachRequest(models.Model):
+    """A parent asking a coach to coach their youth player. Accepting links the coach to the youth."""
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Pending'
+        ACCEPTED = 'accepted', 'Accepted'
+        DENIED = 'denied', 'Denied'
+        # The parent took it back before the coach answered.
+        CANCELED = 'canceled', 'Canceled'
+
+    coach = models.ForeignKey(User, on_delete=models.CASCADE, related_name='coach_requests')
+    youth = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
+    requested_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    answered_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['coach', 'youth'], condition=models.Q(status='pending'), name='unique_pending_coach_request'
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.requested_by} asks {self.coach} to coach {self.youth} ({self.status})'
+
+    def to_json(self):
+        return {
+            'id': self.id,
+            'status': self.status,
+            'coach': self.coach.to_json(full=False),
+            'youth': self.youth.to_json(full=False),
+            'requestedBy': self.requested_by.to_json(full=False),
+            'createdAt': round(self.created_at.timestamp() * 1000),
+        }
+
+
+class Notification(models.Model):
+    """Something for a user to see on their Notifications page."""
+
+    class Kind(models.TextChoices):
+        # To the coach: a parent asked them to coach their child. They accept or deny it there.
+        COACH_REQUEST = 'coach_request', 'Coach request'
+        # To the parent: the coach answered.
+        COACH_REQUEST_ANSWERED = 'coach_request_answered', 'Coach request answered'
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
+    kind = models.CharField(max_length=30, choices=Kind.choices)
+    coach_request = models.ForeignKey(CoachRequest, on_delete=models.CASCADE, null=True, blank=True, related_name='+')
+    read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f'{self.get_kind_display()} for {self.user}'
+
+    def to_json(self):
+        return {
+            'id': self.id,
+            'kind': self.kind,
+            'read': self.read,
+            'createdAt': round(self.created_at.timestamp() * 1000),
+            'coachRequest': self.coach_request.to_json() if self.coach_request else None,
         }
 
 

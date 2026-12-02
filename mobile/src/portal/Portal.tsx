@@ -1,21 +1,24 @@
 // The parents and coaches website: the Expo app's web build shows this instead of the shot tracker.
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { DARK_THEME, LIGHT_THEME, ThemeContext } from '../theme';
-import { api, restoreSession, saveToken, whenSignedOut, type ApiUser } from './api';
+import { api, restoreSession, saveToken, whenSignedOut, type ApiUser, type PageRole } from './api';
 import { AccountScreen } from './AccountScreen';
 import { AuthScreen } from './AuthScreen';
-import { AvailabilityScreen } from './AvailabilityScreen';
 import { Dashboard } from './Dashboard';
 import { EventScreen } from './EventScreen';
 import { InviteScreen } from './InviteScreen';
+import { NotificationsScreen } from './NotificationsScreen';
+import { PersonScreen } from './PersonScreen';
+import { hasSchedule, ScheduleScreen } from './MyCalendar';
+import { PracticeScreen } from './PracticeScreen';
 import { APP_NAME, BRAND_NAME, LEGAL_PATHS, LegalScreen, legalPageFromUrl, type LegalPage } from './LegalScreen';
 import { Button } from './ui';
 
-type Section = 'players' | 'account' | 'availability';
+type Section = 'players' | 'practice' | 'account' | 'availability' | 'notifications';
 
 function inviteTokenFromUrl() {
   if (typeof window === 'undefined') return null;
@@ -23,11 +26,20 @@ function inviteTokenFromUrl() {
   return new URLSearchParams(window.location.search).get('token');
 }
 
-// An event's sign-up link: /events/123.
-function eventIdFromUrl() {
+// An event's sign-up link: /events/123, or /event/<link name> if the coach gave it one.
+function eventKeyFromUrl(): number | string | null {
   if (typeof window === 'undefined') return null;
-  const m = window.location.pathname.match(/^\/events\/(\d+)\/?$/);
-  return m ? Number(m[1]) : null;
+  const byId = window.location.pathname.match(/^\/events\/(\d+)\/?$/);
+  if (byId) return Number(byId[1]);
+  const byName = window.location.pathname.match(/^\/event\/([^/]+)\/?$/);
+  return byName ? decodeURIComponent(byName[1]) : null;
+}
+
+// Someone's page: /player/<username> or /coach/<username>.
+function personFromUrl(): { role: PageRole; username: string } | null {
+  if (typeof window === 'undefined') return null;
+  const m = window.location.pathname.match(/^\/(player|coach)\/([^/]+)\/?$/);
+  return m ? { role: m[1] as PageRole, username: decodeURIComponent(m[2]) } : null;
 }
 
 export default function Portal() {
@@ -38,13 +50,18 @@ export default function Portal() {
   const [inviteToken, setInviteToken] = useState(inviteTokenFromUrl);
   const [view, setView] = useState<Section>('players');
   const [legalPage, setLegalPage] = useState<LegalPage | null>(legalPageFromUrl);
-  const [eventId, setEventId] = useState<number | null>(eventIdFromUrl);
+  const [eventKey, setEventKey] = useState(eventKeyFromUrl);
+  const [person, setPerson] = useState(personFromUrl);
+  const [unread, setUnread] = useState(0);
+  // Pages with their own address, which the nav links leave.
+  const ownPage = !!(legalPage || eventKey !== null || person);
 
   // The legal pages have their own addresses, so they can be linked to and the back button works.
   useEffect(() => {
     const onPop = () => {
       setLegalPage(legalPageFromUrl());
-      setEventId(eventIdFromUrl());
+      setEventKey(eventKeyFromUrl());
+      setPerson(personFromUrl());
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -53,12 +70,13 @@ export default function Portal() {
   const goTo = (path: string) => {
     window.history.pushState(null, '', path);
     setLegalPage(legalPageFromUrl());
-    setEventId(eventIdFromUrl());
+    setEventKey(eventKeyFromUrl());
+    setPerson(personFromUrl());
     window.scrollTo?.(0, 0);
   };
 
   const show = (next: Section) => {
-    if (legalPage || eventId) goTo('/');
+    if (ownPage) goTo('/');
     setView(next);
   };
 
@@ -69,6 +87,13 @@ export default function Portal() {
       setReady(true);
     });
   }, []);
+
+  // The count on the Notifications link, checked again as you move around the site.
+  const onUnreadChanged = useCallback((count: number) => setUnread(count), []);
+  useEffect(() => {
+    if (!user) return;
+    api.notifications().then((res) => setUnread(res.unread), () => {});
+  }, [user?.id, view, eventKey, person]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -90,25 +115,39 @@ export default function Portal() {
   let page;
   if (legalPage) page = <LegalScreen page={legalPage} />;
   else if (!ready) page = <ActivityIndicator size="large" style={{ marginTop: 48 }} />;
-  else if (eventId) page = <EventScreen eventId={eventId} user={user} onSignedIn={setUser} />;
+  else if (person)
+    page = (
+      <PersonScreen
+        key={`${person.role}/${person.username}`}
+        role={person.role}
+        username={person.username}
+        user={user}
+        onSignedIn={setUser}
+        goTo={goTo}
+        onOpenPlayers={() => show('players')}
+      />
+    );
+  else if (eventKey !== null) page = <EventScreen key={eventKey} eventKey={eventKey} user={user} onSignedIn={setUser} />;
   else if (inviteToken) page = <InviteScreen token={inviteToken} user={user} onSignedIn={setUser} onDone={inviteDone} />;
   else if (!user) page = <AuthScreen onSignedIn={setUser} />;
   else if (view === 'account') page = <AccountScreen user={user} onUserChanged={setUser} />;
-  else if (view === 'availability' && user.type === 'coach') page = <AvailabilityScreen />;
+  else if (view === 'notifications') page = <NotificationsScreen user={user} onUnreadChanged={onUnreadChanged} />;
+  else if (view === 'practice') page = <PracticeScreen key={user.id} user={user} />;
+  else if (view === 'availability' && hasSchedule(user)) page = <ScheduleScreen user={user} />;
   else page = <Dashboard key={user.id} user={user} />;
 
   const navLink = (key: typeof view, label: string) => (
     <Pressable
       onPress={() => show(key)}
       accessibilityRole="link"
-      accessibilityState={{ selected: !legalPage && !eventId && view === key }}
+      accessibilityState={{ selected: !ownPage && view === key }}
       style={{
         paddingVertical: 6,
         borderBottomWidth: 2,
-        borderBottomColor: !legalPage && !eventId && view === key ? t.accent : 'transparent',
+        borderBottomColor: !ownPage && view === key ? t.accent : 'transparent',
       }}
     >
-      <Text style={{ color: !legalPage && !eventId && view === key ? t.heading : t.mutedStrong, fontWeight: '600' }}>{label}</Text>
+      <Text style={{ color: !ownPage && view === key ? t.heading : t.mutedStrong, fontWeight: '600' }}>{label}</Text>
     </Pressable>
   );
 
@@ -137,9 +176,11 @@ export default function Portal() {
                 </Text>
               </Pressable>
               {user && !inviteToken && (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16, rowGap: 8 }}>
                   {navLink('players', 'Players')}
-                  {user.type === 'coach' && navLink('availability', 'Schedule')}
+                  {navLink('practice', 'Shot Practice')}
+                  {hasSchedule(user) && navLink('availability', 'Schedule')}
+                  {navLink('notifications', unread ? `Notifications (${unread})` : 'Notifications')}
                   {navLink('account', 'My account')}
                   <Button label="Log out" kind="secondary" onPress={logOut} />
                 </View>

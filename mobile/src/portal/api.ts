@@ -13,7 +13,15 @@ export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? `http://${devHost ?? 
 
 const TOKEN_KEY = 'portal-token';
 
-export type UserType = 'player' | 'coach' | 'youth' | 'parent';
+export type UserType = 'adult' | 'youth';
+
+// An adult can be any or all of these. A youth is a player, added by a coach or parent.
+export type Role = 'player' | 'coach' | 'parent';
+export const ROLES: { key: Role; label: string }[] = [
+  { key: 'player', label: 'Player' },
+  { key: 'coach', label: 'Coach' },
+  { key: 'parent', label: 'Parent' },
+];
 
 // Ids are numbers the server assigns.
 export type ApiUser = {
@@ -21,6 +29,9 @@ export type ApiUser = {
   firstName: string;
   lastName: string;
   type: UserType;
+  roles: Role[];
+  // Their pages are /player/<username> and /coach/<username>. Null until they pick one.
+  username: string | null;
   email?: string | null;
   phone?: string | null;
   emailVerified?: boolean;
@@ -50,7 +61,29 @@ export type SyncData = {
   shots: (ApiRecord & { x: number; y: number; result: ShotResult })[];
   freeThrows: (ApiRecord & { made: boolean })[];
   rebounds: (ApiRecord & { kind?: ReboundKind })[];
+  practiceLocations: ApiPracticeLocation[];
+  practiceSessions: ApiPracticeSession[];
   managers: ApiUser[];
+};
+
+// A player's practice place, like "Home driveway". Their coaches and parents can add them too.
+export type ApiPracticeLocation = {
+  id: number;
+  clientId: string | null;
+  playerId: number;
+  name: string;
+  customShots: { id: string; name: string }[];
+};
+
+// Makes and attempts from one spot, or one of the location's custom shots, on one day.
+export type ApiPracticeSession = {
+  id: number;
+  playerId: number;
+  locationId: number;
+  shot: string;
+  made: number;
+  attempts: number;
+  date: number;
 };
 
 export type Rejected = { type: string; id: number | null; clientId: string | null; reason: string };
@@ -72,6 +105,51 @@ export type InviteInfo = {
   phone: string | null;
   hasAccount: boolean;
 };
+
+export type PageRole = 'player' | 'coach';
+
+// What /player/<username> or /coach/<username> shows. A youth's last name is just an initial.
+export type ProfilePage = {
+  user: ApiUser;
+  role: PageRole;
+  // Player pages: whether you can open their stats (you, or you coach or parent them).
+  canSeeStats?: boolean;
+  // Coach pages: their upcoming events.
+  events?: CoachEvent[];
+  // Coach pages, for a logged-in parent: their children, whether this coach coaches them, and any request waiting.
+  children?: { id: number; name: string; coached: boolean; requestId: number | null }[];
+};
+
+export type CoachRequest = {
+  id: number;
+  status: 'pending' | 'accepted' | 'denied' | 'canceled';
+  coach: ApiUser;
+  youth: ApiUser;
+  requestedBy: ApiUser;
+  createdAt: number;
+};
+
+// coach_request goes to the coach, who accepts or denies it; coach_request_answered tells the parent.
+export type AppNotification = {
+  id: number;
+  kind: 'coach_request' | 'coach_request_answered';
+  read: boolean;
+  createdAt: number;
+  coachRequest: CoachRequest | null;
+};
+
+// Usernames and event link names, matching the server's rules.
+export const USERNAME_RULES = '3 to 30 letters, numbers, underscores (_), or hyphens (-). No spaces.';
+export const validUsername = (text: string) => /^[a-z0-9_-]{3,30}$/i.test(text);
+
+// An event's page on the website: /event/<link name> if it has one, or /events/<id>.
+export const eventPath = (event: Pick<CoachEvent, 'id' | 'slug'>) => (event.slug ? `/event/${event.slug}` : `/events/${event.id}`);
+
+// The address of someone's page. On the website it's a full link; in the app, just the path.
+export function pagePath(role: PageRole, username: string) {
+  const path = `/${role}/${username}`;
+  return Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.origin + path : path;
+}
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -165,6 +243,8 @@ export type CoachLocation = { id: number; name: string; address: string; archive
 export type CoachEvent = {
   id: number;
   title: string;
+  // The "Link name": optional, unique across the site. The event's page is /event/<slug> instead of /events/<id>.
+  slug: string | null;
   description: string;
   date: string;
   start: number;
@@ -193,7 +273,7 @@ export type EventSignup = { id: number; personId: number; name: string; signedUp
 
 export type EventFields = Pick<
   CoachEvent,
-  'title' | 'description' | 'date' | 'start' | 'end' | 'locationId' | 'capacity' | 'reserved' | 'minAge' | 'maxAge'
+  'title' | 'slug' | 'description' | 'date' | 'start' | 'end' | 'locationId' | 'capacity' | 'reserved' | 'minAge' | 'maxAge'
 >;
 
 // The event as its sign-up page shows it. people is who the logged-in user can sign up.
@@ -202,6 +282,13 @@ export type EventPage = CoachEvent & {
   timezone: string;
   past: boolean;
   people?: { id: number; name: string; isYou: boolean; age: number | null; signupId: number | null }[];
+};
+
+// An event on your own calendar. people is who's going: you, or youth players you're a parent of.
+export type MyEvent = CoachEvent & {
+  coachName: string;
+  timezone: string;
+  people: { id: number; name: string; isYou: boolean; signupId: number }[];
 };
 
 export type Availability = {
@@ -225,7 +312,7 @@ export type HolidayOption = {
 export type NewAccount = {
   firstName: string;
   lastName: string;
-  type: UserType;
+  roles: Role[];
   email: string;
   phone: string;
 };
@@ -247,16 +334,17 @@ export const api = {
   photo: (userId?: number) => call<{ photo: string | null }>(photoPath(userId)),
   setPhoto: (photo: string, userId?: number) => call<{ photo: string | null }>(photoPath(userId), { photo }, 'PUT'),
   removePhoto: (userId?: number) => call<{ photo: string | null }>(photoPath(userId), undefined, 'DELETE'),
-  changeAccountType: (type: UserType) => call<ApiUser>('/api/auth/account-type/', { type }),
+  changeAccountType: (roles: Role[]) => call<ApiUser>('/api/auth/account-type/', { roles }),
   verifyEmailStart: () => call<{ detail: string }>('/api/auth/verify-email/start/', {}),
   verifyEmailConfirm: (code: string) => call<ApiUser>('/api/auth/verify-email/confirm/', { code }),
   logout: () => call<void>('/api/auth/logout/', {}),
   // Everything this user can see. The website keeps nothing between visits, so it always asks from the start.
   load: () => call<SyncResponse>('/api/sync/', { cursor: 0, changes: {} }),
   // Saves changes and answers with everything this user can see, as saved.
-  save: (changes: Partial<Record<'users' | 'links', object[]>>) => call<SyncResponse>('/api/sync/', { cursor: 0, changes }),
+  save: (changes: Partial<Record<'users' | 'links' | 'practiceLocations' | 'practiceSessions', object[]>>) => call<SyncResponse>('/api/sync/', { cursor: 0, changes }),
   // Accounts can only be made online, so a youth gets their id from the server right away.
-  addYouth: (fields: YouthFields) => call<{ user: ApiUser; link: ApiLink }>('/api/auth/youth/', fields),
+  // role: whether you're their coach or parent, if you're both.
+  addYouth: (fields: YouthFields, role?: ApiLink['role']) => call<{ user: ApiUser; link: ApiLink }>('/api/auth/youth/', { ...fields, role }),
   inviteParent: (youthId: number, via: 'email' | 'phone') =>
     call<{ detail?: string; phone?: string; message?: string; url?: string }>('/api/auth/parent-invites/', { youthId, via }),
   inviteInfo: (inviteToken: string) => call<InviteInfo>('/api/auth/parent-invites/info/', { token: inviteToken }),
@@ -276,11 +364,21 @@ export const api = {
   addEvent: (fields: EventFields) => call<CoachEvent>('/api/events/', fields),
   editEvent: (id: number, fields: EventFields) => call<CoachEvent>(`/api/events/${id}/`, fields, 'PUT'),
   deleteEvent: (id: number) => call<void>(`/api/events/${id}/`, undefined, 'DELETE'),
-  eventPage: (id: number) => call<EventPage>(`/api/events/${id}/page/`),
+  // By id, from /events/123, or by link name, from /event/summer-camp.
+  eventPage: (key: number | string) =>
+    call<EventPage>(typeof key === 'number' ? `/api/events/${key}/page/` : `/api/events/link/${encodeURIComponent(key)}/`),
   signUp: (eventId: number, personId: number, confirmAge: boolean) =>
     call<EventPage>(`/api/events/${eventId}/signups/`, { personId, confirmAge }),
   cancelSignup: (eventId: number, signupId: number) => call<void>(`/api/events/${eventId}/signups/${signupId}/`, undefined, 'DELETE'),
+  mySchedule: (start: string, end: string) => call<MyEvent[]>(`/api/schedule/?start=${start}&end=${end}`),
   holidays: (year: number) => call<HolidayOption[]>(`/api/availability/holidays/?year=${year}`),
+  profilePage: (role: PageRole, username: string) => call<ProfilePage>(`/api/people/${role}/${encodeURIComponent(username)}/`),
+  // A parent asks a coach to coach their youth player; the coach answers on their Notifications page.
+  requestCoach: (coachId: number, youthId: number) => call<CoachRequest>('/api/coach-requests/', { coachId, youthId }),
+  answerCoachRequest: (id: number, answer: 'accept' | 'deny') => call<CoachRequest>(`/api/coach-requests/${id}/`, { answer }),
+  cancelCoachRequest: (id: number) => call<CoachRequest>(`/api/coach-requests/${id}/`, undefined, 'DELETE'),
+  notifications: () => call<{ notifications: AppNotification[]; unread: number }>('/api/notifications/'),
+  markNotificationsRead: () => call<void>('/api/notifications/read/', {}),
   loginLink: (userId: number) => call<{ url: string; expiresAt: number }>('/api/auth/login-links/', { userId }),
 };
 
@@ -331,5 +429,13 @@ export function spotsLabel(event: Pick<CoachEvent, 'status' | 'available'>) {
   if (event.available === null) return 'Open';
   return `Open · ${event.available} ${event.available === 1 ? 'spot' : 'spots'} left`;
 }
+
+export const hasRole = (user: ApiUser, role: Role) => user.roles?.includes(role) ?? false;
+
+// Players and parents have their own calendar: the events they, and their children, signed up for.
+export const hasOwnCalendar = (user: ApiUser) => user.type === 'youth' || hasRole(user, 'player') || hasRole(user, 'parent');
+
+export const rolesLabel = (user: ApiUser) =>
+  user.type === 'youth' ? 'Youth player' : ROLES.filter((r) => hasRole(user, r.key)).map((r) => r.label).join(', ') || 'None';
 
 export const fullName =(u: Pick<ApiUser, 'firstName' | 'lastName'>) => `${u.firstName} ${u.lastName}`.trim() || 'No name';

@@ -5,7 +5,7 @@ from datetime import date
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
-from .models import User, normalize_email, normalize_phone
+from .models import User, normalize_email, normalize_phone, normalize_username
 
 
 def parse_id(value):
@@ -48,7 +48,13 @@ def apply_profile(user, data, editor):
     """Sets the user's name, email, phone and, for a youth edited by their coach or parent, their parent's
     email and phone, from data in the API's field names. Doesn't save. Raises ValidationError.
     A youth's date of birth is also set this way (birthDate), and is required for a new youth.
+    The username is only changed when it's sent, since older apps don't know about it.
     Returns True when the parent email is set to a new address, so the parent should get an invite."""
+    if 'username' in data:
+        username = normalize_username(_text(data, 'username', 100))
+        if username and User.objects.filter(username=username).exclude(pk=user.pk).exists():
+            raise ValidationError('That username is taken.')
+        user.username = username
     user.first_name = _text(data, 'firstName')
     user.last_name = _text(data, 'lastName')
     email = normalize_email(_text(data, 'email', 254))
