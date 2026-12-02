@@ -34,6 +34,7 @@ export function PersonScreen({
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
+  const [friendBusy, setFriendBusy] = useState(false);
 
   const load = useCallback(() => {
     api.profilePage(role, username).then(setPage, (e) => setError(errorText(e)));
@@ -70,6 +71,21 @@ export function PersonScreen({
     }
   };
 
+  const askFriend = async () => {
+    setFriendBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const sent = await api.requestFriend({ userId: person.id });
+      setNote(sent.fromApproved ? `Friend request sent to ${person.firstName || name}.` : 'Your parent will be asked to approve it first.');
+      load();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setFriendBusy(false);
+    }
+  };
+
   const ask = (child: Child) =>
     run(child, () => api.requestCoach(person.id, child.id), `We asked ${coachName} to coach ${child.name}. You'll get a notification when they answer.`);
 
@@ -89,6 +105,21 @@ export function PersonScreen({
           {role === 'coach' ? 'Coach' : 'Player'} · @{person.username}
         </Text>
         {isMe && <Text style={[line, { color: t.muted }]}>This is your page. Share its address so people can find you.</Text>}
+        {user && !isMe && (
+          <View style={{ marginTop: 12 }}>
+            {page.friendship?.status === 'accepted' ? (
+              <Text style={{ color: '#2b8a3e', fontWeight: '700' }}>Friends</Text>
+            ) : page.friendship ? (
+              <Text style={{ color: t.muted }}>{page.friendship.sentByYou ? 'Friend request sent' : 'They asked to be friends. Answer it on your Notifications page.'}</Text>
+            ) : (
+              <Button label="Add friend" kind="secondary" onPress={askFriend} busy={friendBusy} />
+            )}
+          </View>
+        )}
+        <View style={{ marginTop: 12 }}>
+          <Message text={error} />
+          {note && <Message kind="success" text={note} />}
+        </View>
         {page.canSeeStats && !isMe && (
           <View style={{ marginTop: 12 }}>
             <Button label="See their stats" kind="secondary" onPress={onOpenPlayers} />
@@ -128,8 +159,6 @@ export function PersonScreen({
               <AuthScreen onSignedIn={onSignedIn} intro={`Parents: log in or create an account to ask ${coachName} to coach your child.`} />
             ) : page.children ? (
               <Card title={`Ask ${coachName} to coach your child`}>
-                <Message text={error} />
-                {note && <Message kind="success" text={note} />}
                 {page.children.length === 0 && (
                   <Text style={{ color: t.mutedStrong, lineHeight: 20 }}>Add your child on the Players page first, then come back here.</Text>
                 )}

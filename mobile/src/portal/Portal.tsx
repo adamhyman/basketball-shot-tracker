@@ -13,12 +13,13 @@ import { EventScreen } from './EventScreen';
 import { InviteScreen } from './InviteScreen';
 import { NotificationsScreen } from './NotificationsScreen';
 import { PersonScreen } from './PersonScreen';
+import { PhotosScreen } from './PhotosScreen';
 import { hasSchedule, ScheduleScreen } from './MyCalendar';
 import { PracticeScreen } from './PracticeScreen';
 import { APP_NAME, BRAND_NAME, LEGAL_PATHS, LegalScreen, legalPageFromUrl, type LegalPage } from './LegalScreen';
 import { Button } from './ui';
 
-type Section = 'players' | 'practice' | 'account' | 'availability' | 'notifications';
+type Section = 'players' | 'practice' | 'photos' | 'account' | 'availability' | 'notifications';
 
 function inviteTokenFromUrl() {
   if (typeof window === 'undefined') return null;
@@ -132,6 +133,7 @@ export default function Portal() {
   else if (!user) page = <AuthScreen onSignedIn={setUser} />;
   else if (view === 'account') page = <AccountScreen user={user} onUserChanged={setUser} />;
   else if (view === 'notifications') page = <NotificationsScreen user={user} onUnreadChanged={onUnreadChanged} />;
+  else if (view === 'photos') page = <PhotosScreen user={user} />;
   else if (view === 'practice') page = <PracticeScreen key={user.id} user={user} />;
   else if (view === 'availability' && hasSchedule(user)) page = <ScheduleScreen user={user} />;
   else page = <Dashboard key={user.id} user={user} />;
@@ -179,6 +181,7 @@ export default function Portal() {
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16, rowGap: 8 }}>
                   {navLink('players', 'Players')}
                   {navLink('practice', 'Shot Practice')}
+                  {navLink('photos', 'Photos')}
                   {hasSchedule(user) && navLink('availability', 'Schedule')}
                   {navLink('notifications', unread ? `Notifications (${unread})` : 'Notifications')}
                   {navLink('account', 'My account')}

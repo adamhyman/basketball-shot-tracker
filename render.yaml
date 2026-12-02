@@ -36,6 +36,16 @@ services:
       # Where parent invite pages send the parent.
       - key: APP_INVITE_URL
         value: shottracker://invite
+      # Uploaded photos and videos: a private S3-compatible bucket, like Cloudflare R2. Entered in the Render
+      # dashboard. Endpoint for R2: https://<account id>.r2.cloudflarestorage.com
+      - key: MEDIA_BUCKET
+        sync: false
+      - key: MEDIA_ENDPOINT_URL
+        sync: false
+      - key: MEDIA_ACCESS_KEY_ID
+        sync: false
+      - key: MEDIA_SECRET_ACCESS_KEY
+        sync: false
       # The parents and coaches website below. Change it if Render gives the site a different address.
       - key: WEB_APP_URL
         value: https://shot-tracker-web.onrender.com

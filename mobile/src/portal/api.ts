@@ -116,6 +116,8 @@ export type ProfilePage = {
   canSeeStats?: boolean;
   // Coach pages: their upcoming events.
   events?: CoachEvent[];
+  // For a logged-in visitor: whether you're friends, or a request between you is waiting. Null if neither.
+  friendship: { id: number; status: 'pending' | 'accepted'; sentByYou: boolean } | null;
   // Coach pages, for a logged-in parent: their children, whether this coach coaches them, and any request waiting.
   children?: { id: number; name: string; coached: boolean; requestId: number | null }[];
 };
@@ -129,14 +131,58 @@ export type CoachRequest = {
   createdAt: number;
 };
 
-// coach_request goes to the coach, who accepts or denies it; coach_request_answered tells the parent.
+// A friend request, or once accepted, a friendship. A youth's parent answers for them, and approves the youth's
+// own requests before they're sent (fromApproved).
+export type Friendship = {
+  id: number;
+  status: 'pending' | 'accepted' | 'denied' | 'canceled' | 'ended';
+  fromApproved: boolean;
+  from: ApiUser;
+  to: ApiUser;
+  createdAt: number;
+};
+
+export type MediaTag = {
+  id: number;
+  status: 'pending' | 'accepted' | 'declined';
+  person: ApiUser;
+  taggedBy: ApiUser;
+  // Left off when the tag is listed with its photo.
+  media?: Media;
+};
+
+// An uploaded photo or video. Anyone can see it unless it's deleted, or hidden after being reported.
+export type Media = {
+  id: number;
+  kind: 'photo' | 'video';
+  caption: string;
+  uploadedBy: ApiUser;
+  createdAt: number;
+  hidden: boolean;
+  // A path on the API, or null while it's hidden. Use mediaUrl() to show it.
+  fileUrl: string | null;
+  tags?: MediaTag[];
+};
+
+export const mediaUrl = (path: string) => API_URL + path;
+
+// Something to answer, or news about something you asked. Each kind fills in one of the objects.
+// coach_request: a parent asks you to coach their child. coach_request_answered: the coach answered you.
+// friend_request: someone asks you (or your child) to be friends. friend_approval: your child wants to send a
+// friend request. friend_accepted: your (or your child's) request was accepted.
+// media_tag: someone tagged you (or your child) in a photo or video.
 export type AppNotification = {
   id: number;
-  kind: 'coach_request' | 'coach_request_answered';
+  kind: 'coach_request' | 'coach_request_answered' | 'friend_request' | 'friend_approval' | 'friend_accepted' | 'media_tag';
   read: boolean;
   createdAt: number;
   coachRequest: CoachRequest | null;
+  friendship: Friendship | null;
+  mediaTag: MediaTag | null;
 };
+
+// A friend, as listed on My account.
+export type Friend = ApiUser & { friendshipId: number };
 
 // Usernames and event link names, matching the server's rules.
 export const USERNAME_RULES = '3 to 30 letters, numbers, underscores (_), or hyphens (-). No spaces.';
@@ -213,8 +259,12 @@ async function call<T>(path: string, body?: unknown, method?: 'PUT' | 'DELETE'):
   try {
     res = await fetch(API_URL + path, {
       method: method ?? (body === undefined ? 'GET' : 'POST'),
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Token ${token}` } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      // A file upload sets its own content type, with the boundary between its parts.
+      headers: {
+        ...(body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(token ? { Authorization: `Token ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError("Couldn't reach the server. Check your connection and try again.", 0);
@@ -379,6 +429,21 @@ export const api = {
   cancelCoachRequest: (id: number) => call<CoachRequest>(`/api/coach-requests/${id}/`, undefined, 'DELETE'),
   notifications: () => call<{ notifications: AppNotification[]; unread: number }>('/api/notifications/'),
   markNotificationsRead: () => call<void>('/api/notifications/read/', {}),
+  friends: () => call<{ friends: Friend[]; sent: Friendship[] }>('/api/friends/'),
+  // By username, or by id from a person's page.
+  requestFriend: (who: { username: string } | { userId: number }) => call<Friendship>('/api/friends/', who),
+  answerFriend: (id: number, answer: 'accept' | 'deny') => call<Friendship>(`/api/friends/${id}/`, { answer }),
+  // Takes back a request, or unfriends.
+  endFriendship: (id: number) => call<Friendship>(`/api/friends/${id}/`, undefined, 'DELETE'),
+  media: () => call<{ uploads: Media[]; tagged: Media[] }>('/api/media/'),
+  taggable: () => call<{ id: number; name: string; isYou: boolean }[]>('/api/media/taggable/'),
+  // form has file, caption, and tags (user ids, comma-separated).
+  uploadMedia: (form: FormData) => call<Media>('/api/media/', form),
+  deleteMedia: (id: number) => call<void>(`/api/media/${id}/`, undefined, 'DELETE'),
+  tagPerson: (mediaId: number, userId: number) => call<Media>(`/api/media/${mediaId}/tags/`, { userId }),
+  answerTag: (tagId: number, answer: 'accept' | 'decline') => call<MediaTag>(`/api/media-tags/${tagId}/`, { answer }),
+  removeTag: (tagId: number) => call<void>(`/api/media-tags/${tagId}/`, undefined, 'DELETE'),
+  reportMedia: (mediaId: number, reason: string) => call<{ detail: string }>(`/api/media/${mediaId}/report/`, { reason }),
   loginLink: (userId: number) => call<{ url: string; expiresAt: number }>('/api/auth/login-links/', { userId }),
 };
 

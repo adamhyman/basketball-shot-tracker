@@ -34,7 +34,7 @@ npm run typecheck         # tsc --noEmit; there is no linter or JS test suite
 npx expo export --platform web --output-dir <dir>   # full web build, to check it compiles
 ```
 
-In development the website auto-logs in as the test account if there's no saved session, and calls the API at `http://localhost:8000` (`EXPO_PUBLIC_API_URL` overrides it). If edits stop appearing on the website, restart Metro with `npx expo start --web --clear`.
+In development the website auto-logs in as the test account if there's no saved session, and calls the API at `http://localhost:8000` (`EXPO_PUBLIC_API_URL` overrides it). Don't start Expo with `CI=1`: Metro then stops watching files, so edits never reach the website.
 
 Locally, with no `DATABASE_URL` the backend uses SQLite, and with no `RESEND_API_KEY` emails are printed in the runserver terminal (and saved to `SentEmail`).
 
@@ -56,6 +56,10 @@ Locally, with no `DATABASE_URL` the backend uses SQLite, and with no `RESEND_API
 Any code that saves a `SyncedModel` (like `Link`) outside sync must set `version=next_version()` and `updated_at`, or clients won't see the change. `User.save()` does this itself.
 
 The website always syncs from cursor 0 (`api.load()` / `api.save()` in `mobile/src/portal/api.ts`) and keeps nothing between visits. The phone app's own data (shots, practice) is stored locally in AsyncStorage (`App.tsx`) and doesn't sync yet; its My account tab reuses the website's screens and API client.
+
+### Friends, photos, and videos (`backend/gallery`)
+
+Friend requests, uploads, tags, and abuse reports. A youth's parents answer for them (`answerers()` in `gallery/views.py`): friend requests to a youth and tags of a youth notify the parents, and a youth's own friend requests wait for a parent's OK (`Friendship.from_approved`). Uploads are public, but files are only served through `/api/media/<id>/file/`, which refuses deleted or reported (`hidden`) ones; deleting only sets `deleted`. Files go to `backend/media/` locally, or an S3-compatible bucket when `MEDIA_BUCKET` is set.
 
 ### Scheduling (`backend/scheduling`)
 

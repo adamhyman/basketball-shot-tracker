@@ -61,6 +61,7 @@ INSTALLED_APPS = [
     'tracker',
     'sync',
     'scheduling',
+    'gallery',
 ]
 
 MIDDLEWARE = [
@@ -153,6 +154,30 @@ STORAGES = {
     'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
     'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
 }
+
+# Uploaded photos and videos. Render's disk is wiped on every deploy, so on the real server they go to an
+# S3-compatible bucket (like Cloudflare R2) when MEDIA_BUCKET is set. Locally they go to backend/media/.
+# Files are never linked to directly: /api/media/<id>/file/ checks the photo is still showing, then hands out
+# a link that expires.
+MEDIA_ROOT = BASE_DIR / 'media'
+MEDIA_URL = 'media/'
+if os.environ.get('MEDIA_BUCKET'):
+    STORAGES['default'] = {
+        'BACKEND': 'storages.backends.s3.S3Storage',
+        'OPTIONS': {
+            'bucket_name': os.environ['MEDIA_BUCKET'],
+            # For R2: https://<account id>.r2.cloudflarestorage.com
+            'endpoint_url': os.environ.get('MEDIA_ENDPOINT_URL') or None,
+            'access_key': os.environ.get('MEDIA_ACCESS_KEY_ID'),
+            'secret_key': os.environ.get('MEDIA_SECRET_ACCESS_KEY'),
+            'region_name': os.environ.get('MEDIA_REGION', 'auto'),
+            'signature_version': 's3v4',
+            'querystring_auth': True,
+            'querystring_expire': 3600,
+            'file_overwrite': False,
+            'default_acl': None,
+        },
+    }
 
 
 # Accounts and API

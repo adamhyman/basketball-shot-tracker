@@ -22,6 +22,8 @@ Emails (verification and claim codes) are printed in the runserver terminal whil
 - `RESEND_API_KEY`: your Resend API key. Without it, emails are only printed to the server log.
 - `EMAIL_FROM`: a sender on a domain you verified in Resend, e.g. `Shot Tracker <no-reply@yourdomain.com>`.
 
+Photos and videos need an S3-compatible bucket, like Cloudflare R2, since Render's disk is wiped on each deploy. Set `MEDIA_BUCKET`, `MEDIA_ENDPOINT_URL` (for R2, `https://<account id>.r2.cloudflarestorage.com`), `MEDIA_ACCESS_KEY_ID`, and `MEDIA_SECRET_ACCESS_KEY`. The bucket should be private: the API hands out links that expire. Without `MEDIA_BUCKET`, uploads go to `backend/media/`.
+
 Render generates `DJANGO_SECRET_KEY` and connects `DATABASE_URL`. Migrations run each time the server starts. To make an admin account, set `DJANGO_SUPERUSER_EMAIL` and `DJANGO_SUPERUSER_PASSWORD` in the service's Environment tab. Each start creates that account as a superuser if it doesn't exist (or promotes it if it does), and never changes an existing password.
 
 The Blueprint also makes `shot-tracker-web`, the parents and coaches website. `WEB_APP_URL` must be that site's address: invite pages link to it, and only that address may call the API from a browser. While developing, any address may.
@@ -34,6 +36,7 @@ Locally nothing changes: with no `DATABASE_URL` it uses SQLite, and with no `RES
 - `tracker`: shots, free throws, rebounds, practice locations, and practice sessions.
 - `sync`: the change counter and `POST /api/sync/`.
 - `scheduling`: coaches' locations, availability, and events, and the holiday dates in `scheduling/holidays.py`.
+- `gallery`: friends, uploaded photos and videos, tags, and abuse reports.
 
 ## API
 
@@ -61,7 +64,16 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/coach-requests/` | `coachId, youthId` | A parent asks a coach to coach their youth player. The coach gets a notification |
 | `POST`/`DELETE /api/coach-requests/<id>/` | `answer` (`accept` or `deny`) | The coach answers; accepting links them to the youth as a coach, and the parent gets a notification. `DELETE`: the parent takes it back |
 | `GET /api/notifications/` | | Your notifications, newest first, and `unread` |
-| `POST /api/notifications/read/` | | Marks them read, except coach requests still waiting for your answer |
+| `POST /api/notifications/read/` | | Marks them read, except ones still waiting for your answer |
+| `GET`/`POST /api/friends/` | `username` or `userId` | Your friends and the requests you sent that are waiting, or ask someone to be friends. Requests to a youth go to their parents; a youth's own requests wait for a parent's OK first |
+| `POST`/`DELETE /api/friends/<id>/` | `answer` (`accept` or `deny`) | Answers the request's next step (a parent approving their youth's request, or the person asked, or their parent, accepting it). `DELETE` takes back a request, or unfriends |
+| `GET`/`POST /api/media/` | multipart `file, caption, tags` (user ids, comma-separated) | Your uploads and what you and your children are tagged in, or upload a photo (JPEG, PNG, GIF, WebP, up to 15 MB) or video (MP4, MOV, WebM, up to 100 MB) |
+| `GET /api/media/taggable/` | | Who you can tag: yourself, your children, youth you coach, and your friends |
+| `DELETE /api/media/<id>/` | | Deletes your upload. It's only marked deleted; the file is kept |
+| `GET /api/media/<id>/file/` | | No login needed. The file, unless it's deleted or hidden after a report. From cloud storage, a redirect to a link that expires in an hour |
+| `POST /api/media/<id>/tags/` | `userId` | The uploader tags someone. Accepted right away if the uploader answers for them (themselves, or their own child); otherwise they, or a youth's parents, get a notification |
+| `POST`/`DELETE /api/media-tags/<id>/` | `answer` (`accept` or `decline`) | The person tagged, or a youth's parent, answers. `DELETE` removes the tag |
+| `POST /api/media/<id>/report/` | `reason` | Reports it as abuse. It's hidden from everyone until reviewed under Abuse reports in the Django admin |
 | `GET`/`PUT /api/availability/` | `weekly, daysOff, timezone` | Coaches only. Weekly hours repeat every week: `{"0": [[540, 720]]}` is Mondays 9 AM to noon, in minutes in the coach's time zone. `daysOff` lists holiday keys |
 | `GET /api/availability/calendar/?start=YYYY-MM-DD&days=N` | | When and where the coach is available on each date, after holidays, date changes, and events, plus that day's events |
 | `PUT`/`DELETE /api/availability/dates/YYYY-MM-DD/` | `ranges` | Sets the coach's hours on one date (`[]` for unavailable), or goes back to the usual hours. Wins over weekly hours and holidays |

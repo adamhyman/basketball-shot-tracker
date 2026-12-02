@@ -1,11 +1,12 @@
-// Your notifications. A coach accepts or denies parents' requests to coach their children here, and the parent
-// hears back here.
+// Your notifications: things to answer, like a parent asking you to coach their child, a friend request, or a tag
+// in a photo, and news about what you asked. A youth's parent gets and answers the youth's.
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
 import { api, ApiError, fullName, type ApiUser, type AppNotification } from './api';
-import { Button, Card, Message } from './ui';
+import { MediaView } from './PhotosScreen';
+import { Button, Card, confirm, Message } from './ui';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
@@ -34,11 +35,12 @@ export function NotificationsScreen({ user, onUnreadChanged }: { user: ApiUser; 
     load();
   }, [load, user.id]);
 
-  const answer = async (n: AppNotification, reply: 'accept' | 'deny') => {
+  // Answers a notification, then loads them again to show the outcome.
+  const act = async (n: AppNotification, action: () => Promise<unknown>) => {
     setBusy(n.id);
     setError(null);
     try {
-      await api.answerCoachRequest(n.coachRequest!.id, reply);
+      await action();
       await load();
     } catch (e) {
       setError(errorText(e));
@@ -59,42 +61,133 @@ export function NotificationsScreen({ user, onUnreadChanged }: { user: ApiUser; 
         ) : list.length === 0 ? (
           <Text style={{ color: t.muted }}>Nothing yet.</Text>
         ) : (
-          list.map((n, i) => {
-            const r = n.coachRequest;
-            if (!r) return null;
-            const kid = fullName(r.youth);
-            return (
-              <View key={n.id} style={{ paddingVertical: 12, borderTopWidth: i ? 1 : 0, borderTopColor: t.grid, gap: 8 }}>
-                {n.kind === 'coach_request' ? (
-                  <>
-                    <Text style={body}>
-                      <Text style={{ fontWeight: '700' }}>{fullName(r.requestedBy)}</Text> asked you to coach their child{' '}
-                      <Text style={{ fontWeight: '700' }}>{kid}</Text>.
-                    </Text>
-                    {r.status === 'pending' ? (
-                      <View style={{ flexDirection: 'row', gap: 8 }}>
-                        <Button label="Accept" onPress={() => answer(n, 'accept')} busy={busy === n.id} />
-                        <Button label="Deny" kind="secondary" onPress={() => answer(n, 'deny')} disabled={busy === n.id} />
-                      </View>
-                    ) : (
-                      <Text style={{ color: r.status === 'accepted' ? '#2b8a3e' : t.muted, fontWeight: '600' }}>
-                        {r.status === 'accepted' ? `Accepted. ${r.youth.firstName} is on your Players page.` : 'Denied.'}
-                      </Text>
-                    )}
-                  </>
-                ) : (
-                  <Text style={body}>
-                    <Text style={{ fontWeight: '700' }}>{fullName(r.coach)}</Text>{' '}
-                    {r.status === 'accepted' ? 'accepted' : 'turned down'} your request to coach{' '}
-                    <Text style={{ fontWeight: '700' }}>{kid}</Text>.
-                  </Text>
-                )}
-                <Text style={{ color: t.muted, fontSize: 13 }}>{when(n.createdAt)}</Text>
-              </View>
-            );
-          })
+          list.map((n, i) => (
+            <View key={n.id} style={{ paddingVertical: 12, borderTopWidth: i ? 1 : 0, borderTopColor: t.grid, gap: 8 }}>
+              <Item n={n} user={user} busy={busy === n.id} act={(action) => act(n, action)} />
+              <Text style={{ color: t.muted, fontSize: 13 }}>{when(n.createdAt)}</Text>
+            </View>
+          ))
         )}
       </Card>
     </View>
   );
+}
+
+const Bold = ({ children }: { children: React.ReactNode }) => <Text style={{ fontWeight: '700' }}>{children}</Text>;
+
+// You, or your child, by name.
+const whom = (person: ApiUser, user: ApiUser, you = 'you') =>
+  person.id === user.id ? you : `your child ${person.firstName || fullName(person)}`;
+
+function Item({
+  n,
+  user,
+  busy,
+  act,
+}: {
+  n: AppNotification;
+  user: ApiUser;
+  busy: boolean;
+  act: (action: () => Promise<unknown>) => void;
+}) {
+  const { t } = useTheme();
+  const body = { color: t.text, fontSize: 16, lineHeight: 22 };
+  const done = (ok: boolean, text: string) => <Text style={{ color: ok ? '#2b8a3e' : t.muted, fontWeight: '600' }}>{text}</Text>;
+  const buttons = (yes: string, no: string, onYes: () => Promise<unknown>, onNo: () => Promise<unknown>) => (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+      <Button label={yes} onPress={() => act(onYes)} busy={busy} />
+      <Button label={no} kind="secondary" onPress={() => act(onNo)} disabled={busy} />
+    </View>
+  );
+
+  const r = n.coachRequest;
+  if (r && n.kind === 'coach_request') {
+    return (
+      <>
+        <Text style={body}>
+          <Bold>{fullName(r.requestedBy)}</Bold> asked you to coach their child <Bold>{fullName(r.youth)}</Bold>.
+        </Text>
+        {r.status === 'pending'
+          ? buttons('Accept', 'Deny', () => api.answerCoachRequest(r.id, 'accept'), () => api.answerCoachRequest(r.id, 'deny'))
+          : done(r.status === 'accepted', r.status === 'accepted' ? `Accepted. ${r.youth.firstName} is on your Players page.` : 'Denied.')}
+      </>
+    );
+  }
+  if (r) {
+    return (
+      <Text style={body}>
+        <Bold>{fullName(r.coach)}</Bold> {r.status === 'accepted' ? 'accepted' : 'turned down'} your request to coach{' '}
+        <Bold>{fullName(r.youth)}</Bold>.
+      </Text>
+    );
+  }
+
+  const f = n.friendship;
+  if (f && n.kind === 'friend_request') {
+    const waiting = f.status === 'pending' && f.fromApproved;
+    return (
+      <>
+        <Text style={body}>
+          <Bold>{fullName(f.from)}</Bold> wants to be friends with {whom(f.to, user)}.
+        </Text>
+        {waiting
+          ? buttons('Accept', 'Deny', () => api.answerFriend(f.id, 'accept'), () => api.answerFriend(f.id, 'deny'))
+          : done(f.status === 'accepted' || f.status === 'ended', f.status === 'denied' ? 'Denied.' : f.status === 'canceled' ? 'They took it back.' : 'Accepted.')}
+      </>
+    );
+  }
+  if (f && n.kind === 'friend_approval') {
+    const waiting = f.status === 'pending' && !f.fromApproved;
+    return (
+      <>
+        <Text style={body}>
+          {whom(f.from, user).replace(/^y/, 'Y')} wants to send a friend request to <Bold>{fullName(f.to)}</Bold>.
+        </Text>
+        {waiting
+          ? buttons('Approve', 'Deny', () => api.answerFriend(f.id, 'accept'), () => api.answerFriend(f.id, 'deny'))
+          : done(f.fromApproved, f.fromApproved ? 'Approved and sent.' : f.status === 'canceled' ? 'Taken back.' : 'Denied.')}
+      </>
+    );
+  }
+  if (f) {
+    return (
+      <Text style={body}>
+        <Bold>{fullName(f.to)}</Bold> accepted {whom(f.from, user, 'your')}{f.from.id === user.id ? '' : "'s"} friend request.
+      </Text>
+    );
+  }
+
+  const tag = n.mediaTag;
+  if (tag?.media) {
+    const media = tag.media;
+    return (
+      <>
+        <Text style={body}>
+          <Bold>{fullName(tag.taggedBy)}</Bold> tagged {whom(tag.person, user)} in a {media.kind}.
+        </Text>
+        <View style={{ maxWidth: 360 }}>
+          <MediaView media={media} height={200} />
+        </View>
+        {!!media.caption && <Text style={{ color: t.mutedStrong }}>{media.caption}</Text>}
+        {tag.status === 'pending'
+          ? buttons('Accept tag', 'Decline', () => api.answerTag(tag.id, 'accept'), () => api.answerTag(tag.id, 'decline'))
+          : done(tag.status === 'accepted', tag.status === 'accepted' ? 'Tag accepted.' : 'Tag declined.')}
+        {!media.hidden && (
+          <View style={{ flexDirection: 'row' }}>
+            <Button
+              label="Report as abuse"
+              kind="danger"
+              disabled={busy}
+              onPress={async () => {
+                if (await confirm(`Report this ${media.kind} as abuse? It will be hidden while we review it.`, 'Report')) {
+                  act(() => api.reportMedia(media.id, ''));
+                }
+              }}
+            />
+          </View>
+        )}
+      </>
+    );
+  }
+  return null;
 }

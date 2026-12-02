@@ -2,16 +2,18 @@
 their youth players, and the notifications those requests make."""
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from gallery.views import friendship_for_viewer
 from scheduling.models import CoachEvent
 from sync.models import next_version
 
-from .models import CoachRequest, Link, Notification, User
+from .models import CoachRequest, Link, Notification, User, public_json
 from .profiles import parse_id
 
 # How many upcoming events a coach's page lists.
@@ -20,14 +22,6 @@ COACH_PAGE_EVENTS = 20
 
 def error(message, code=status.HTTP_400_BAD_REQUEST):
     return Response({'error': message}, status=code)
-
-
-def public_json(user):
-    """Who someone is, as anyone can see it. Youth players show only their last initial."""
-    data = user.to_json(full=False)
-    if user.type == User.Type.YOUTH and user.last_name:
-        data['lastName'] = user.last_name[0] + '.'
-    return data
 
 
 def parents_children(user):
@@ -57,7 +51,7 @@ def profile_page(request, role, username):
     if not is_role:
         return error(f'No {role} has that username.', status.HTTP_404_NOT_FOUND)
     viewer = request.user
-    data = {'user': public_json(person), 'role': role}
+    data = {'user': public_json(person), 'role': role, 'friendship': friendship_for_viewer(viewer, person)}
     if role == 'player':
         # Their stats stay private: only they and their coaches and parents can open them.
         data['canSeeStats'] = viewer.is_authenticated and (
@@ -159,11 +153,24 @@ def coach_request(request, request_id):
     return Response(found.to_json())
 
 
+def waiting_for_answer():
+    """Notifications someone still has to answer, which stay unread until they do."""
+    kind = Notification.Kind
+    return (
+        Q(kind=kind.COACH_REQUEST, coach_request__status=CoachRequest.Status.PENDING)
+        | Q(kind=kind.FRIEND_APPROVAL, friendship__status='pending', friendship__from_approved=False)
+        | Q(kind=kind.FRIEND_REQUEST, friendship__status='pending', friendship__from_approved=True)
+        | Q(kind=kind.MEDIA_TAG, media_tag__status='pending')
+    )
+
+
 @api_view(['GET'])
 def notifications(request):
     """Your notifications, newest first, and how many you haven't read."""
     mine = Notification.objects.filter(user=request.user).select_related(
-        'coach_request__coach', 'coach_request__youth', 'coach_request__requested_by'
+        'coach_request__coach', 'coach_request__youth', 'coach_request__requested_by',
+        'friendship__from_user', 'friendship__to_user',
+        'media_tag__person', 'media_tag__tagged_by', 'media_tag__media__uploaded_by',
     )
     return Response({
         'notifications': [n.to_json() for n in mine[:100]],
@@ -173,8 +180,6 @@ def notifications(request):
 
 @api_view(['POST'])
 def notifications_read(request):
-    """Marks all your notifications read, except coach requests still waiting for your answer."""
-    Notification.objects.filter(user=request.user, read=False).exclude(
-        kind=Notification.Kind.COACH_REQUEST, coach_request__status=CoachRequest.Status.PENDING
-    ).update(read=True)
+    """Marks all your notifications read, except ones still waiting for your answer."""
+    Notification.objects.filter(user=request.user, read=False).exclude(waiting_for_answer()).update(read=True)
     return Response(status=status.HTTP_204_NO_CONTENT)

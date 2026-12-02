@@ -178,6 +178,14 @@ class User(AbstractBaseUser, PermissionsMixin):
         return data
 
 
+def public_json(user):
+    """Who someone is, as anyone can see it. Youth players show only their last initial."""
+    data = user.to_json(full=False)
+    if user.type == User.Type.YOUTH and user.last_name:
+        data['lastName'] = user.last_name[0] + '.'
+    return data
+
+
 class Link(SyncedModel):
     """A coach or parent (manager) who can see and record for another user (member)."""
 
@@ -256,10 +264,20 @@ class Notification(models.Model):
         COACH_REQUEST = 'coach_request', 'Coach request'
         # To the parent: the coach answered.
         COACH_REQUEST_ANSWERED = 'coach_request_answered', 'Coach request answered'
+        # To whoever answers for the person asked (them, or a youth's parents): accept or deny.
+        FRIEND_REQUEST = 'friend_request', 'Friend request'
+        # To a youth's parents: their child wants to send a friend request. Approving sends it on.
+        FRIEND_APPROVAL = 'friend_approval', 'Friend request to approve'
+        # To whoever answers for the asker: the request was accepted.
+        FRIEND_ACCEPTED = 'friend_accepted', 'Friend request accepted'
+        # To whoever answers for the person tagged: accept or decline the tag, or report the photo.
+        MEDIA_TAG = 'media_tag', 'Tagged in a photo or video'
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
     kind = models.CharField(max_length=30, choices=Kind.choices)
     coach_request = models.ForeignKey(CoachRequest, on_delete=models.CASCADE, null=True, blank=True, related_name='+')
+    friendship = models.ForeignKey('gallery.Friendship', on_delete=models.CASCADE, null=True, blank=True, related_name='+')
+    media_tag = models.ForeignKey('gallery.MediaTag', on_delete=models.CASCADE, null=True, blank=True, related_name='+')
     read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -276,6 +294,8 @@ class Notification(models.Model):
             'read': self.read,
             'createdAt': round(self.created_at.timestamp() * 1000),
             'coachRequest': self.coach_request.to_json() if self.coach_request else None,
+            'friendship': self.friendship.to_json() if self.friendship else None,
+            'mediaTag': self.media_tag.to_json() if self.media_tag else None,
         }
 
 
