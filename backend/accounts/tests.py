@@ -1,7 +1,9 @@
 import base64
 import io
+import json
 import re
 import time
+import urllib.error
 from datetime import timedelta
 
 from unittest.mock import patch
@@ -636,14 +638,26 @@ class SentEmailTests(TestCase):
         self.assertEqual((email.to, email.subject, email.body, email.status), ('pat@example.com', 'Verify your email', 'Your code is 123456.', 'printed'))
         self.assertIn('Verify your email', stream.getvalue())
 
+    RESEND = {'default': {'BACKEND': 'accounts.mail.ResendBackend', 'OPTIONS': {'api_key': 're_test'}}}
+
+    def test_resend_gets_the_email_over_https(self):
+        response = io.BytesIO(b'{"id": "49a3999c"}')
+        with override_settings(MAILERS=self.RESEND), patch('urllib.request.urlopen', return_value=response) as urlopen:
+            send_mail('Hi', 'Body', 'from@example.com', ['pat@example.com'], html_message='<p>Body</p>')
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, 'https://api.resend.com/emails')
+        self.assertEqual(request.get_header('Authorization'), 'Bearer re_test')
+        payload = json.loads(request.data)
+        self.assertEqual(payload, {'from': 'from@example.com', 'to': ['pat@example.com'], 'subject': 'Hi', 'text': 'Body', 'html': '<p>Body</p>'})
+        self.assertEqual(SentEmail.objects.get().status, 'sent')
+
     def test_failures_are_saved_too(self):
-        # Nothing listens on port 1, so connecting fails.
-        smtp = {'BACKEND': 'accounts.mail.SmtpBackend', 'OPTIONS': {'host': '127.0.0.1', 'port': 1, 'timeout': 1}}
-        with override_settings(MAILERS={'default': smtp}), self.assertRaises(OSError):
+        refused = urllib.error.HTTPError('https://api.resend.com/emails', 403, 'Forbidden', {}, io.BytesIO(b'{"message": "Domain not verified"}'))
+        with override_settings(MAILERS=self.RESEND), patch('urllib.request.urlopen', side_effect=refused), self.assertRaises(OSError):
             send_mail('Hi', 'Body', 'from@example.com', ['pat@example.com'])
         email = SentEmail.objects.get()
         self.assertEqual(email.status, 'failed')
-        self.assertIn('Connection', email.error)
+        self.assertIn('Domain not verified', email.error)
 
     def test_each_email_says_what_it_is_and_who_caused_it(self):
         recording = {'default': {'BACKEND': 'accounts.mail.ConsoleBackend', 'OPTIONS': {'stream': io.StringIO()}}}

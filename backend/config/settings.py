@@ -209,17 +209,13 @@ DEFAULT_FROM_EMAIL = os.environ.get('EMAIL_FROM', 'Basketball <no-reply@basketba
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
 if os.environ.get('RESEND_API_KEY'):
-    # Resend over SMTP: https://resend.com/docs/send-with-smtp
+    # Resend's HTTPS API, not SMTP: Render's free plan blocks outgoing SMTP ports.
     MAILERS = {
         'default': {
-            # Django's SMTP backend, also saving each email in the SentEmail table.
-            'BACKEND': 'accounts.mail.SmtpBackend',
+            # Also saves each email in the SentEmail table.
+            'BACKEND': 'accounts.mail.ResendBackend',
             'OPTIONS': {
-                'host': 'smtp.resend.com',
-                'port': 465,
-                'username': 'resend',
-                'password': os.environ['RESEND_API_KEY'],
-                'use_ssl': True,
+                'api_key': os.environ['RESEND_API_KEY'],
                 'timeout': 10,
             },
         },

@@ -1,9 +1,14 @@
 """Sending email, and email backends that also save each email in the SentEmail table. settings.MAILERS uses
 the backends."""
 
+import json
+import urllib.error
+import urllib.request
+
+from django.conf import settings
 from django.core.mail import EmailMessage
+from django.core.mail.backends.base import BaseEmailBackend
 from django.core.mail.backends.console import EmailBackend as BaseConsoleBackend
-from django.core.mail.backends.smtp import EmailBackend as BaseSmtpBackend
 
 
 def send(subject, body, to, email_type, triggered_by=None):
@@ -49,7 +54,60 @@ class RecordingMixin:
         ])
 
 
-class SmtpBackend(RecordingMixin, BaseSmtpBackend):
+class BaseResendBackend(BaseEmailBackend):
+    """Sends through Resend's HTTPS API (https://resend.com/docs/api-reference/emails/send-email). Render's free
+    plan blocks outgoing SMTP ports, so SMTP to Resend times out there."""
+
+    def __init__(self, api_key=None, timeout=10, fail_silently=False, **kwargs):
+        super().__init__(**kwargs)
+        self.fail_silently = fail_silently
+        self.api_key = api_key
+        self.timeout = timeout
+
+    def send_messages(self, email_messages):
+        sent = 0
+        for message in email_messages or []:
+            try:
+                self.send_one(message)
+            except OSError:
+                if not self.fail_silently:
+                    raise
+            else:
+                sent += 1
+        return sent
+
+    def send_one(self, message):
+        payload = {
+            'from': message.from_email or settings.DEFAULT_FROM_EMAIL,
+            'to': message.to,
+            'subject': message.subject,
+            'html' if message.content_subtype == 'html' else 'text': message.body,
+        }
+        for content, mimetype in getattr(message, 'alternatives', []):
+            if mimetype == 'text/html':
+                payload['html'] = content
+        for key, value in [('cc', message.cc), ('bcc', message.bcc), ('reply_to', message.reply_to),
+                           ('headers', message.extra_headers)]:
+            if value:
+                payload[key] = value
+        request = urllib.request.Request(
+            'https://api.resend.com/emails',
+            data=json.dumps(payload).encode(),
+            headers={
+                'Authorization': f'Bearer {self.api_key}',
+                'Content-Type': 'application/json',
+                # Resend's firewall refuses Python's default User-Agent.
+                'User-Agent': 'shot-tracker',
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                json.load(response)
+        except urllib.error.HTTPError as e:
+            raise OSError(f'Resend refused the email: {e.read().decode(errors="replace")}') from e
+
+
+class ResendBackend(RecordingMixin, BaseResendBackend):
     pass
 
 
