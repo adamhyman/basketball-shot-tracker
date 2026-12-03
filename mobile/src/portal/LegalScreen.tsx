@@ -7,7 +7,7 @@ import { useTheme } from '../theme';
 // The registered SMS brand. Carriers check that it matches the brand registration.
 export const BRAND_NAME = 'Adam Hyman';
 
-export const APP_NAME = 'Shot Tracker';
+export const APP_NAME = 'EveryGameHQ';
 
 // Where people send privacy questions, help requests, and deletion requests.
 export const CONTACT_EMAIL = 'CONTACT EMAIL NOT SET';

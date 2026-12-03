@@ -1,6 +1,6 @@
-// Shot practice on the website: pick a player and a place, tap a spot on the court, then tap Make or Miss for each
-// shot. Coaches and parents record for their youth players; players record for themselves. Practice Charts shows the
-// results over time, as in the app.
+// Practice on the website. Shooting: pick a player and a place, tap a spot on the court, then tap Make or Miss for
+// each shot. Coaches and parents record for their youth players; players record for themselves. Analytics shows the
+// results over time, as in the app's Practice Charts. Drills, Conditioning, and Workouts are still to come.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 
@@ -20,12 +20,22 @@ const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Somethin
 // Records made here are new to the server, so they're sent with a made-up clientId.
 const newClientId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-type Tab = 'record' | 'charts';
+type Tab = 'shooting' | 'drills' | 'conditioning' | 'workouts' | 'analytics';
 
 const TABS: { key: Tab; label: string }[] = [
-  { key: 'record', label: 'Shot Practice' },
-  { key: 'charts', label: 'Practice Charts' },
+  { key: 'shooting', label: 'Shooting' },
+  { key: 'drills', label: 'Drills' },
+  { key: 'conditioning', label: 'Conditioning' },
+  { key: 'workouts', label: 'Workouts' },
+  { key: 'analytics', label: 'Analytics' },
 ];
+
+// What the tabs that aren't built yet will hold.
+const COMING_SOON: Partial<Record<Tab, string>> = {
+  drills: 'Ball handling, finishing, footwork, passing, and defense, recorded as reps, time, or makes and attempts.',
+  conditioning: 'Sprints, suicides, line drills, jump rope, and vertical jump, recorded as time, reps, or distance.',
+  workouts: 'Saved lists of shooting, drills, and conditioning to do together, which coaches can give to their players.',
+};
 
 export function PracticeScreen({ user }: { user: ApiUser }) {
   const { t } = useTheme();
@@ -33,7 +43,7 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<Tab>('record');
+  const [tab, setTab] = useState<Tab>('shooting');
   const [playerId, setPlayerId] = useState<number | null>(null);
   const [locationId, setLocationId] = useState<number | null>(null);
   const [shot, setShot] = useState<string | null>(null);
@@ -201,7 +211,7 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
 
   return (
     <View style={{ maxWidth: 860, width: '100%', alignSelf: 'center', gap: 16 }}>
-      <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>Shot Practice</Text>
+      <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>Practice</Text>
       {!player ? (
         <Card>
           <Text style={body}>No players yet. Add a youth player on the Players page, then record their practice here.</Text>
@@ -225,7 +235,11 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
             />
           </View>
           <Choice options={TABS} value={tab} onChange={setTab} />
-          {tab === 'charts' ? (
+          {COMING_SOON[tab] ? (
+            <Card title={`${TABS.find((x) => x.key === tab)!.label}: coming soon`}>
+              <Text style={body}>{COMING_SOON[tab]}</Text>
+            </Card>
+          ) : tab === 'analytics' ? (
             <View style={{ height: 900 }}>
               <PracticeChartsScreen
                 locations={chartLocations}

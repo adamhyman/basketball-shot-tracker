@@ -44,11 +44,34 @@ export type ApiUser = {
   updatedAt?: number;
 };
 
+// For a parent or guardian: how they're related to the youth. It only describes them; all can do the same things.
+export type Relationship = 'parent' | 'legal_guardian' | 'grandparent' | 'older_sibling' | 'aunt_uncle' | 'other_family';
+export const RELATIONSHIPS: { key: Relationship; label: string; their: string }[] = [
+  { key: 'parent', label: 'Parent', their: 'parent' },
+  { key: 'legal_guardian', label: 'Legal guardian', their: 'legal guardian' },
+  { key: 'grandparent', label: 'Grandparent', their: 'grandparent' },
+  { key: 'older_sibling', label: 'Older sibling', their: 'older sibling' },
+  { key: 'aunt_uncle', label: 'Aunt or uncle', their: 'aunt or uncle' },
+  { key: 'other_family', label: 'Other family', their: 'family' },
+];
+
+// "You are their coach", or for family, how they're related, like "You are their coach and grandparent".
+export function yourLinkText(link: Pick<ApiLink, 'role' | 'relationship' | 'alsoCoach'>) {
+  if (link.role === 'coach') return 'You are their coach';
+  const their = RELATIONSHIPS.find((r) => r.key === link.relationship)?.their ?? 'parent';
+  if (link.alsoCoach) return `You are their coach and ${their}`;
+  return their === 'family' ? 'You are family' : `You are their ${their}`;
+}
+
 export type ApiLink = {
   id: number;
   managerId: number;
   memberId: number;
+  // parent means parent or guardian.
   role: 'coach' | 'parent';
+  relationship: Relationship | null;
+  // Family who also coaches them.
+  alsoCoach: boolean;
   updatedAt: number;
   deleted: boolean;
 };
@@ -114,6 +137,8 @@ export type ProfilePage = {
   role: PageRole;
   // Player pages: whether you can open their stats (you, or you coach or parent them).
   canSeeStats?: boolean;
+  // Player pages: how you're linked to them, if you coach or are family to them.
+  yourLink?: Pick<ApiLink, 'role' | 'relationship' | 'alsoCoach'> | null;
   // Coach pages: their upcoming events.
   events?: CoachEvent[];
   // For a logged-in visitor: whether you're friends, or a request between you is waiting. Null if neither.
@@ -191,6 +216,14 @@ export const validUsername = (text: string) => /^[a-z0-9_-]{3,30}$/i.test(text);
 // An event's page on the website: /event/<link name> if it has one, or /events/<id>.
 export const eventPath = (event: Pick<CoachEvent, 'id' | 'slug'>) => (event.slug ? `/event/${event.slug}` : `/events/${event.id}`);
 
+// Which page someone has, if any: a player page for players and youth, else a coach page for coaches. Both need a
+// username.
+export function pageRoleOf(user: ApiUser): PageRole | null {
+  if (!user.username) return null;
+  if (user.type === 'youth' || hasRole(user, 'player')) return 'player';
+  return hasRole(user, 'coach') ? 'coach' : null;
+}
+
 // The address of someone's page. On the website it's a full link; in the app, just the path.
 export function pagePath(role: PageRole, username: string) {
   const path = `/${role}/${username}`;
@@ -227,6 +260,20 @@ export async function saveToken(value: string | null) {
 
 // While developing, the server's test account (see ensure_test_user), so nobody has to type it each time.
 export const TEST_LOGIN = __DEV__ ? { identifier: 'q', code: '000000' } : null;
+
+// While developing, the accounts from seed_test_users, to switch between. They log in with TEST_LOGIN's code.
+export const TEST_ACCOUNTS = __DEV__
+  ? [
+      { identifier: 'q', label: 'Test Coach' },
+      { identifier: 'coach@shottracker.test', label: 'Coach' },
+      { identifier: 'parent@shottracker.test', label: 'Parent' },
+      { identifier: 'grandparent@shottracker.test', label: 'Grandparent' },
+      { identifier: 'kid@shottracker.test', label: 'Youth' },
+      { identifier: 'player@shottracker.test', label: 'Player' },
+      { identifier: 'parent2@shottracker.test', label: 'Parent2' },
+      { identifier: 'youth2@shottracker.test', label: 'Youth2' },
+    ]
+  : [];
 
 // The saved login, checked with the server. While developing, logs in as the test account when there isn't one.
 export async function restoreSession(): Promise<ApiUser | null> {
@@ -304,7 +351,7 @@ export type CoachEvent = {
   locationAddress: string;
   // How many people can come; null for no limit.
   capacity: number | null;
-  // Spots held for people who aren't on Shot Tracker.
+  // Spots held for people who aren't on EveryGameHQ.
   reserved: number;
   // Ages allowed on the event's date; either can be null.
   minAge: number | null;
@@ -394,7 +441,9 @@ export const api = {
   save: (changes: Partial<Record<'users' | 'links' | 'practiceLocations' | 'practiceSessions', object[]>>) => call<SyncResponse>('/api/sync/', { cursor: 0, changes }),
   // Accounts can only be made online, so a youth gets their id from the server right away.
   // role: whether you're their coach or parent, if you're both.
-  addYouth: (fields: YouthFields, role?: ApiLink['role']) => call<{ user: ApiUser; link: ApiLink }>('/api/auth/youth/', { ...fields, role }),
+  // roles: whether you're their coach, family (parent), or both. relationship: how family is related to them.
+  addYouth: (fields: YouthFields, roles: ApiLink['role'][], relationship?: Relationship) =>
+    call<{ user: ApiUser; link: ApiLink }>('/api/auth/youth/', { ...fields, roles, relationship }),
   inviteParent: (youthId: number, via: 'email' | 'phone') =>
     call<{ detail?: string; phone?: string; message?: string; url?: string }>('/api/auth/parent-invites/', { youthId, via }),
   inviteInfo: (inviteToken: string) => call<InviteInfo>('/api/auth/parent-invites/info/', { token: inviteToken }),

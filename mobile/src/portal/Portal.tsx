@@ -5,7 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { DARK_THEME, LIGHT_THEME, ThemeContext } from '../theme';
-import { api, restoreSession, saveToken, whenSignedOut, type ApiUser, type PageRole } from './api';
+import { api, restoreSession, saveToken, TEST_ACCOUNTS, TEST_LOGIN, whenSignedOut, type ApiUser, type PageRole } from './api';
 import { AccountScreen } from './AccountScreen';
 import { AuthScreen } from './AuthScreen';
 import { Dashboard } from './Dashboard';
@@ -108,6 +108,19 @@ export default function Portal() {
     setView('players');
   };
 
+  // While developing: logs in as one of the test accounts, which use a fixed code.
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const logInAs = async (identifier: string) => {
+    setSwitchError(null);
+    try {
+      const session = await api.verifyCode(identifier, TEST_LOGIN!.code);
+      await saveToken(session.token);
+      setUser(session.user);
+    } catch {
+      setSwitchError('Not found. Run: uv run manage.py seed_test_users');
+    }
+  };
+
   const inviteDone = () => {
     window.history.replaceState(null, '', '/');
     setInviteToken(null);
@@ -158,6 +171,36 @@ export default function Portal() {
       <GestureHandlerRootView style={{ flex: 1 }}>
         <SafeAreaProvider>
           <View style={{ flex: 1, backgroundColor: t.background }}>
+            {TEST_ACCOUNTS.length > 0 && ready && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 16,
+                  paddingVertical: 6,
+                  backgroundColor: '#fff3bf',
+                }}
+              >
+                <Text style={{ color: '#8a5a00', fontWeight: '700', fontSize: 13 }}>Development · Log in as:</Text>
+                {TEST_ACCOUNTS.map((a) => {
+                  const on = user?.email === a.identifier;
+                  return (
+                    <Pressable
+                      key={a.identifier}
+                      onPress={() => logInAs(a.identifier)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: on }}
+                      style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, backgroundColor: on ? '#8a5a00' : '#ffe8a1' }}
+                    >
+                      <Text style={{ color: on ? '#fff' : '#8a5a00', fontSize: 13, fontWeight: '600' }}>{a.label}</Text>
+                    </Pressable>
+                  );
+                })}
+                {switchError && <Text style={{ color: '#c92a2a', fontSize: 13 }}>{switchError}</Text>}
+              </View>
+            )}
             <View
               style={{
                 flexDirection: 'row',
@@ -180,7 +223,7 @@ export default function Portal() {
               {user && !inviteToken && (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16, rowGap: 8 }}>
                   {navLink('players', 'Players')}
-                  {navLink('practice', 'Shot Practice')}
+                  {navLink('practice', 'Practice')}
                   {navLink('photos', 'Photos')}
                   {hasSchedule(user) && navLink('availability', 'Schedule')}
                   {navLink('notifications', unread ? `Notifications (${unread})` : 'Notifications')}

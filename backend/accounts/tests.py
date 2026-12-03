@@ -44,7 +44,7 @@ class RegisterAndLoginTests(TestCase):
         self.assertEqual(res.status_code, 201)
         self.assertEqual(res.data['identifier'], 'sam@example.com')
         self.assertNotIn('token', res.data)
-        self.assertEqual(mail.outbox[-1].subject, 'Your Shot Tracker login code')
+        self.assertEqual(mail.outbox[-1].subject, 'Your EveryGameHQ login code')
         res = self.client.post('/api/auth/code/verify/', {'identifier': 'sam@example.com', 'code': emailed_code()}, format='json')
         self.assertEqual(res.status_code, 200)
         self.assertTrue(res.data['token'])
@@ -158,6 +158,37 @@ class RegisterAndLoginTests(TestCase):
         self.assertEqual(res.status_code, 200)
         with override_settings(DEBUG=False):
             res = self.client.post('/api/auth/code/verify/', {'identifier': 'q', 'code': '000000'}, format='json')
+            self.assertEqual(res.status_code, 401)
+
+
+@override_settings(DEBUG=True)
+class SeedTestUsersTests(TestCase):
+    def test_seeded_accounts_are_linked_and_log_in_with_the_fixed_code(self):
+        from django.core.management import call_command
+        call_command('seed_test_users', stdout=io.StringIO())
+        call_command('seed_test_users', stdout=io.StringIO())  # running again adds nothing
+        self.assertEqual(User.objects.filter(email__endswith='@shottracker.test').count(), 7)
+        youth2 = Link.objects.get(manager__email='parent2@shottracker.test')
+        self.assertEqual((youth2.member.first_name, youth2.role, youth2.relationship), ('Youth2', 'parent', 'parent'))
+        kid = User.objects.get(email='kid@shottracker.test')
+        # Their coach, their parent, and their grandparent, who manages them like a parent.
+        self.assertEqual(
+            sorted(Link.objects.filter(member=kid).values_list('role', 'relationship')),
+            [('coach', ''), ('parent', 'grandparent'), ('parent', 'parent')],
+        )
+        client = APIClient()
+        res = client.post('/api/auth/code/verify/', {'identifier': 'parent@shottracker.test', 'code': '000000'}, format='json')
+        self.assertEqual((res.status_code, res.data['user']['firstName'], res.data['user']['lastName']), (200, 'Parent', 'Test'))
+        # The youth logs in too, and stays managed by their parent.
+        res = client.post('/api/auth/code/verify/', {'identifier': 'kid@shottracker.test', 'code': '000000'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        kid.refresh_from_db()
+        self.assertFalse(kid.claimed)
+        # No code is sent to them.
+        client.post('/api/auth/code/', {'identifier': 'coach@shottracker.test'}, format='json')
+        self.assertEqual(len(mail.outbox), 0)
+        with override_settings(DEBUG=False):
+            res = client.post('/api/auth/code/verify/', {'identifier': 'coach@shottracker.test', 'code': '000000'}, format='json')
             self.assertEqual(res.status_code, 401)
 
 
@@ -339,6 +370,31 @@ class YouthAndParentInviteTests(TestCase):
     def accept(self, user, token):
         return client_for(user).post('/api/auth/parent-invites/accept/', {'token': token}, format='json')
 
+    def test_parent_or_guardian_says_how_they_are_related(self):
+        grandma = User.objects.create_user('gran@example.com', None, is_parent=True)
+        youth_id = self.add_youth(grandma, relationship='grandparent')
+        link = Link.objects.get(member_id=youth_id)
+        self.assertEqual((link.role, link.relationship), ('parent', 'grandparent'))
+        self.assertEqual(self.add_youth(grandma, expect=400, relationship='neighbor').data['error'], 'Choose how you are related to them.')
+        # A parent who doesn't say is a parent; a coach has no relationship.
+        self.assertEqual(Link.objects.get(member_id=self.add_youth(grandma, firstName='Two')).relationship, 'parent')
+        self.assertEqual(Link.objects.get(member_id=self.add_youth(firstName='Three')).relationship, '')
+
+    def test_coach_can_also_be_family(self):
+        youth_id = self.add_youth(roles=['coach', 'parent'], relationship='aunt_uncle')
+        link = Link.objects.get(member_id=youth_id)
+        self.assertEqual((link.role, link.relationship, link.also_coach), ('parent', 'aunt_uncle', True))
+        # Being family adds Parent to the coach's account, so they can approve tags and sign the youth up.
+        self.coach.refresh_from_db()
+        self.assertEqual(self.coach.roles, ['coach', 'parent'])
+        # Just the coach, as before.
+        link = Link.objects.get(member_id=self.add_youth(firstName='Two', roles=['coach']))
+        self.assertEqual((link.role, link.also_coach), ('coach', False))
+        # A parent who isn't a coach can't add someone as their coach.
+        parent = User.objects.create_user('p@example.com', None, is_parent=True)
+        self.assertEqual(self.add_youth(parent, expect=400, firstName='Three', roles=['coach']).data['error'],
+                         'Only coaches can add a player as their coach.')
+
     def test_coach_or_parent_gives_a_youth_a_username(self):
         youth_id = self.add_youth(username='Kid_Lee')
         self.assertEqual(User.objects.get(pk=youth_id).username, 'kid_lee')
@@ -424,10 +480,11 @@ class YouthAndParentInviteTests(TestCase):
     def test_coach_and_parent_says_which_they_are(self):
         both = User.objects.create_user('both@example.com', PASSWORD, is_coach=True, is_parent=True)
         res = self.add_youth(both, expect=400)
-        self.assertIn('coach or their parent', res.data['error'])
+        self.assertIn('coach, their parent or guardian, or both', res.data['error'])
+        # Older apps send one role.
         kid = self.add_youth(both, role='parent')
         self.assertEqual(Link.objects.get(manager=both, member_id=kid).role, 'parent')
-        self.add_youth(expect=400, role='parent')
+        self.add_youth(both, expect=400, firstName='Two', roles=['referee'])
 
     def test_accepting_an_invite_makes_you_a_parent(self):
         player = User.objects.create_user('pat@example.com', PASSWORD, is_player=True)
@@ -439,7 +496,7 @@ class YouthAndParentInviteTests(TestCase):
     def test_existing_parent_account_is_asked_to_connect(self):
         dad = User.objects.create_user('dad@example.com', PASSWORD, is_parent=True)
         kid = self.add_youth(parentEmail='dad@example.com')
-        self.assertIn('connect your Shot Tracker account', mail.outbox[-1].body)
+        self.assertIn('connect your EveryGameHQ account', mail.outbox[-1].body)
         token = self.invite_token()
         info = APIClient().post('/api/auth/parent-invites/info/', {'token': token}, format='json')
         self.assertTrue(info.data['hasAccount'])
@@ -792,6 +849,9 @@ class ProfilePageAndCoachRequestTests(TestCase):
         self.assertEqual(res.data['user']['lastName'], 'L.')
         self.assertFalse(res.data['canSeeStats'])
         self.assertTrue(self.page('player', 'kidlee', self.parent).data['canSeeStats'])
+        self.assertEqual(self.page('player', 'kidlee', self.parent).data['yourLink']['role'], 'parent')
+        self.assertIsNone(self.page('player', 'kidlee', self.coach).data['yourLink'])
+        self.assertIsNone(res.data['yourLink'])
         self.assertEqual(self.page('player', 'coachpat').status_code, 404)
         self.assertEqual(self.page('coach', 'kidlee').status_code, 404)
         self.assertEqual(self.page('coach', 'nobody').status_code, 404)

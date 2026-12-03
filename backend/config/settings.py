@@ -226,7 +226,7 @@ if DEBUG:
 else:
     CORS_ALLOWED_ORIGINS = [WEB_APP_URL] if WEB_APP_URL else []
 
-# Must be an address on a domain verified in Resend, e.g. 'Shot Tracker <no-reply@yourdomain.com>'.
+# Must be an address on a domain verified in Resend, e.g. 'EveryGameHQ <no-reply@yourdomain.com>'.
 DEFAULT_FROM_EMAIL = os.environ.get('EMAIL_FROM', 'Basketball <no-reply@basketball.vizcrm.com>')
 
 

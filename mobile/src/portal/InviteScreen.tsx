@@ -47,7 +47,7 @@ export function InviteScreen({
           {error ? (
             <>
               <Message text={error} />
-              <Button label="Go to Shot Tracker" kind="secondary" onPress={onDone} />
+              <Button label="Go to EveryGameHQ" kind="secondary" onPress={onDone} />
             </>
           ) : (
             <ActivityIndicator />
@@ -68,7 +68,7 @@ export function InviteScreen({
         email={info.email ?? ''}
         phone={info.phone ?? ''}
         roles={['parent']}
-        intro={`${invitedBy} invited you to follow ${kid} on Shot Tracker. ${
+        intro={`${invitedBy} invited you to follow ${kid} on EveryGameHQ. ${
           info.hasAccount ? 'Log in' : 'Create an account'
         } to accept.`}
       />

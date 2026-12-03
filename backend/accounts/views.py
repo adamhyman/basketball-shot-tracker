@@ -16,7 +16,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.response import Response
 
 from . import sms
-from .backends import TEST_ACCOUNT_EMAIL, TEST_LOGIN_CODE
+from .backends import TEST_ACCOUNT_EMAIL, TEST_LOGIN_CODE, is_test_account
 from . import invites
 from .codes import send_code, use_code
 from sync.models import next_version
@@ -117,7 +117,8 @@ def login_code_start(request):
     if via == 'phone' and not sms.available():
         return error("We can't text codes yet. Use your email instead.")
     user = User.objects.filter(**{via: contact}, is_active=True).first()
-    if user is not None:
+    # Test accounts use the fixed code, so there's nothing to send.
+    if user is not None and not is_test_account(user):
         try:
             send_code(user, VerificationCode.Purpose.LOGIN, via)
         except sms.Unavailable:
@@ -139,8 +140,11 @@ def login_code_verify(request):
     if user is None:
         return wrong
     code = str(request.data.get('code') or '').strip()
-    # While developing, the test account from ensure_test_user logs in with a fixed code.
-    if settings.DEBUG and user.email == TEST_ACCOUNT_EMAIL and code == TEST_LOGIN_CODE:
+    # While developing, test accounts log in with a fixed code. A test youth stays managed by their parent and
+    # coach, so the parent can still edit them.
+    if is_test_account(user) and code == TEST_LOGIN_CODE:
+        if user.type == User.Type.YOUTH:
+            return logged_in(user)
         used = 'email'
     else:
         with transaction.atomic():
@@ -275,14 +279,29 @@ def managed_youth(user, youth_id):
 def youth_create(request):
     """A coach or parent adds a youth player, who is linked to them. Takes firstName, lastName,
     birthDate (YYYY-MM-DD), email, phone, parentEmail and parentPhone. A parent email gets an invite to follow the youth.
-    role says whether you're their coach or parent, if you're both."""
+    roles says whether you're their coach, their parent or guardian, or both (older apps send one role). A coach can
+    be family too, which adds Parent to their account. A parent or guardian can say how they're related
+    (relationship, default parent)."""
     user = request.user
-    roles = [role for role in (Link.Role.PARENT, Link.Role.COACH) if getattr(user, f'is_{role}')]
-    if not roles:
+    mine = [role for role in (Link.Role.PARENT, Link.Role.COACH) if getattr(user, f'is_{role}')]
+    if not mine:
         return error('Only coaches and parents can add youth players.', status.HTTP_403_FORBIDDEN)
-    role = request.data.get('role') or (roles[0] if len(roles) == 1 else None)
-    if role not in roles:
-        return error("Choose whether you're their coach or their parent.")
+    wanted = request.data.get('roles')
+    if wanted is None:
+        role = request.data.get('role') or (mine[0] if len(mine) == 1 else None)
+        wanted = [role] if role else []
+    if not isinstance(wanted, list) or not wanted or any(r not in Link.Role.values for r in wanted):
+        return error("Choose whether you're their coach, their parent or guardian, or both.")
+    if Link.Role.COACH in wanted and not user.is_coach:
+        return error('Only coaches can add a player as their coach.')
+    # Family can do more than a coach, so someone who is both is linked as family who also coaches.
+    role = Link.Role.PARENT if Link.Role.PARENT in wanted else Link.Role.COACH
+    also_coach = role == Link.Role.PARENT and Link.Role.COACH in wanted
+    relationship = ''
+    if role == Link.Role.PARENT:
+        relationship = request.data.get('relationship') or Link.Relationship.PARENT
+        if relationship not in Link.Relationship.values:
+            return error('Choose how you are related to them.')
     youth = User(type=User.Type.YOUTH, created_by=user)
     # They log in with a login link from a parent, or with a code to their own email or phone.
     youth.set_unusable_password()
@@ -297,8 +316,12 @@ def youth_create(request):
             youth.save()
         except IntegrityError:
             return error('That email or phone number belongs to another account.', status.HTTP_409_CONFLICT)
+        if role == Link.Role.PARENT and not user.is_parent:
+            user.is_parent = True
+            user.save(update_fields=['is_parent'])
         link = Link.objects.create(
-            manager=user, member=youth, role=role, updated_at=timezone.now(), version=next_version()
+            manager=user, member=youth, role=role, relationship=relationship, also_coach=also_coach,
+            updated_at=timezone.now(), version=next_version(),
         )
         if invite_parent:
             invites.email_invite(request, youth, user)

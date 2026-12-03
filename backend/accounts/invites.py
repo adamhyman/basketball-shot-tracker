@@ -53,11 +53,11 @@ def invite_message(youth, invited_by, url, has_account):
     kid = name_of(youth, 'your child')
     by = invited_by.full_name or 'Someone'
     if has_account:
-        ask = f"Open this link to connect your Shot Tracker account to {kid}'s and follow their practice:"
+        ask = f"Open this link to connect your EveryGameHQ account to {kid}'s and follow their practice:"
     else:
-        ask = f"Sign up for Shot Tracker to see and manage {kid}'s account. Open this link to get started:"
-    body = f"{by} added {kid} to Shot Tracker and listed you as {kid}'s parent.\n\n{ask}\n{url}\n\nThe link expires in 30 days."
-    return f'{by} added {kid} to Shot Tracker', body
+        ask = f"Sign up for EveryGameHQ to see and manage {kid}'s account. Open this link to get started:"
+    body = f"{by} added {kid} to EveryGameHQ and listed you as {kid}'s parent.\n\n{ask}\n{url}\n\nThe link expires in 30 days."
+    return f'{by} added {kid} to EveryGameHQ', body
 
 
 def has_account(email=None, phone=None):
@@ -106,6 +106,6 @@ def accept(invite, user):
         user.save(update_fields=['is_parent'])
     if not Link.objects.filter(manager=user, member=youth, deleted=False).exists():
         Link.objects.create(
-            manager=user, member=youth, role=Link.Role.PARENT,
+            manager=user, member=youth, role=Link.Role.PARENT, relationship=Link.Relationship.PARENT,
             updated_at=timezone.now(), version=next_version(),
         )

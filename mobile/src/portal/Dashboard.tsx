@@ -6,7 +6,7 @@ import { useTheme } from '../theme';
 import { type Rotation } from '../court/geometry';
 import { StatsScreen } from '../screens/StatsScreen';
 import { HeatMapScreen } from '../screens/HeatMapScreen';
-import { api, ApiError, fullName, hasRole, type ApiLink, type ApiUser, type SyncData } from './api';
+import { api, ApiError, fullName, hasRole, yourLinkText, type ApiLink, type ApiUser, type SyncData } from './api';
 import { ManageYouth, YouthForm } from './ManageYouth';
 import { Button, Card, Choice, Message } from './ui';
 
@@ -15,7 +15,6 @@ type Entry = { user: ApiUser; link: ApiLink | null; label: string };
 // A youth you coach or parent opens on Account, their profile; everyone else on Stats.
 type Section = 'account' | 'stats' | 'heat';
 
-const ROLE_LABEL = { coach: 'Coach', parent: 'Parent' };
 
 // The phone app's screens use text ids; the server's are numbers.
 const withTextIds = <T extends { id: number; playerId: number }>(records: T[]) =>
@@ -57,7 +56,7 @@ export function Dashboard({ user }: { user: ApiUser }) {
     const users = new Map(data.users.map((u) => [u.id, u]));
     const mine = data.links.filter((l) => l.managerId === user.id && !l.deleted && users.has(l.memberId));
     const list: Entry[] = mine
-      .map((l) => ({ user: users.get(l.memberId)!, link: l, label: ROLE_LABEL[l.role] }))
+      .map((l) => ({ user: users.get(l.memberId)!, link: l, label: yourLinkText(l) }))
       .sort((a, b) => fullName(a.user).localeCompare(fullName(b.user)));
     const hasOwnStats = [data.shots, data.freeThrows, data.rebounds].some((records) =>
       records.some((r) => r.playerId === user.id),
@@ -139,7 +138,7 @@ export function Dashboard({ user }: { user: ApiUser }) {
           >
             <Text style={{ fontSize: 16, fontWeight: '600', color: on ? '#fff' : t.heading }}>{fullName(e.user)}</Text>
             <Text style={{ fontSize: 13, color: on ? '#d0ebff' : t.muted, marginTop: 2 }}>
-              {e.label === 'You' ? 'You' : `You're their ${e.label.toLowerCase()}`}
+              {e.label}
             </Text>
           </Pressable>
         );
@@ -167,7 +166,8 @@ export function Dashboard({ user }: { user: ApiUser }) {
     detail = (
       <Card title="Add a youth player">
         <YouthForm
-          bothRoles={hasRole(user, 'coach') && hasRole(user, 'parent')}
+          isCoach={hasRole(user, 'coach')}
+          isParent={hasRole(user, 'parent')}
           onCancel={() => setAdding(false)}
           onSaved={(next, id, message) => {
             changed(next, message);
@@ -180,13 +180,14 @@ export function Dashboard({ user }: { user: ApiUser }) {
     );
   } else if (current) {
     const player: Player = { id: String(current.user.id), name: fullName(current.user) };
-    const manageable = current.link !== null && current.user.type === 'youth';
+    const youth = current.user.type === 'youth';
+    const manageable = current.link !== null && youth;
+    // Youth players' stats and heat maps aren't shown on the website.
     const sections: { key: Section; label: string }[] = [
       ...(manageable ? [{ key: 'account' as const, label: 'Account' }] : []),
-      { key: 'stats', label: 'Stats' },
-      { key: 'heat', label: 'Heat map' },
+      ...(youth ? [] : [{ key: 'stats' as const, label: 'Stats' }, { key: 'heat' as const, label: 'Heat map' }]),
     ];
-    const shown = sections.some((s) => s.key === section) ? section : 'stats';
+    const shown = sections.some((s) => s.key === section) ? section : sections[0]?.key;
     detail = (
       <View style={{ gap: 12 }}>
         {!wide && (
@@ -195,7 +196,8 @@ export function Dashboard({ user }: { user: ApiUser }) {
           </Pressable>
         )}
         <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>{player.name}</Text>
-        <Choice options={sections} value={shown} onChange={setSection} />
+        {sections.length > 1 && <Choice options={sections} value={shown!} onChange={setSection} />}
+        {!shown && <Text style={{ color: t.muted, lineHeight: 20 }}>Stats and heat maps aren't shown for youth players.</Text>}
         {shown === 'stats' && (
           <StatsScreen players={[player]} shots={records!.shots} freeThrows={records!.freeThrows} rebounds={records!.rebounds} />
         )}

@@ -1,10 +1,10 @@
 // Your notifications: things to answer, like a parent asking you to coach their child, a friend request, or a tag
 // in a photo, and news about what you asked. A youth's parent gets and answers the youth's.
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
-import { api, ApiError, fullName, type ApiUser, type AppNotification } from './api';
+import { api, ApiError, fullName, pagePath, pageRoleOf, type ApiUser, type AppNotification } from './api';
 import { MediaView } from './PhotosScreen';
 import { Button, Card, confirm, Message } from './ui';
 
@@ -75,6 +75,22 @@ export function NotificationsScreen({ user, onUnreadChanged }: { user: ApiUser; 
 
 const Bold = ({ children }: { children: React.ReactNode }) => <Text style={{ fontWeight: '700' }}>{children}</Text>;
 
+// Their name, as a link to their player or coach page in a new tab when they have one.
+function NameLink({ person }: { person: ApiUser }) {
+  const { t } = useTheme();
+  const role = pageRoleOf(person);
+  if (!role) return <Bold>{fullName(person)}</Bold>;
+  return (
+    <Text
+      accessibilityRole="link"
+      style={{ fontWeight: '700', color: t.accent }}
+      onPress={() => Linking.openURL(pagePath(role, person.username!))}
+    >
+      {fullName(person)}
+    </Text>
+  );
+}
+
 // You, or your child, by name.
 const whom = (person: ApiUser, user: ApiUser, you = 'you') =>
   person.id === user.id ? you : `your child ${person.firstName || fullName(person)}`;
@@ -128,7 +144,7 @@ function Item({
     return (
       <>
         <Text style={body}>
-          <Bold>{fullName(f.from)}</Bold> wants to be friends with {whom(f.to, user)}.
+          <NameLink person={f.from} /> wants to be friends with {whom(f.to, user)}.
         </Text>
         {waiting
           ? buttons('Accept', 'Deny', () => api.answerFriend(f.id, 'accept'), () => api.answerFriend(f.id, 'deny'))

@@ -5,8 +5,17 @@ from django.core.exceptions import ValidationError
 from .models import User, normalize_email, normalize_phone
 
 TEST_ACCOUNT_EMAIL = 'q'
-# The test account's login code, which works without being sent.
+# The test accounts from seed_test_users have emails here. .test is reserved, so no real address can have it.
+TEST_EMAIL_DOMAIN = 'shottracker.test'
+# The test accounts' login code, which works without being sent.
 TEST_LOGIN_CODE = '000000'
+
+
+def is_test_account(user):
+    """While developing, "q" and the seed_test_users accounts log in with TEST_LOGIN_CODE. Never on the real
+    server, where DEBUG is off."""
+    email = user.email or ''
+    return settings.DEBUG and (email == TEST_ACCOUNT_EMAIL or email.endswith('@' + TEST_EMAIL_DOMAIN))
 
 
 def find_user(identifier):

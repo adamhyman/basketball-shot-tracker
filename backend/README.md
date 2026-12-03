@@ -8,7 +8,7 @@ Django API that stores the shot tracker's data. The app keeps working offline an
 cd backend
 uv run manage.py migrate
 uv run manage.py createsuperuser        # optional, for /admin/
-uv run manage.py ensure_test_user       # optional: an account that logs in with q / q (development only)
+uv run manage.py seed_test_users        # optional: test accounts that log in with the code 000000 (development only)
 uv run manage.py runserver 0.0.0.0:8000 # 0.0.0.0 so your phone can reach it over Wi-Fi
 uv run manage.py test
 ```
@@ -20,7 +20,7 @@ Emails (verification and claim codes) are printed in the runserver terminal whil
 [`render.yaml`](../render.yaml) sets up the API and a Postgres database. In Render, choose New > Blueprint and pick this repository. It asks for:
 
 - `RESEND_API_KEY`: your Resend API key. Without it, emails are only printed to the server log.
-- `EMAIL_FROM`: a sender on a domain you verified in Resend, e.g. `Shot Tracker <no-reply@yourdomain.com>`.
+- `EMAIL_FROM`: a sender on a domain you verified in Resend, e.g. `EveryGameHQ <no-reply@yourdomain.com>`.
 
 Photos and videos need an S3-compatible bucket, like Cloudflare R2, since Render's disk is wiped on each deploy. Set `MEDIA_BUCKET`, `MEDIA_ENDPOINT_URL` (for R2, `https://<account id>.r2.cloudflarestorage.com`), `MEDIA_ACCESS_KEY_ID`, and `MEDIA_SECRET_ACCESS_KEY`. The bucket should be private: the API hands out links that expire. Without `MEDIA_BUCKET`, uploads go to `backend/media/`.
 

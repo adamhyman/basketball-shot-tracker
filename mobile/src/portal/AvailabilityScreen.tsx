@@ -872,7 +872,7 @@ function EventForm({
           onChangeText={setReserved}
           inputMode="numeric"
           placeholder="0"
-          hint="Held for people who aren't on Shot Tracker."
+          hint="Held for people who aren't on EveryGameHQ."
         />
       </View>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>

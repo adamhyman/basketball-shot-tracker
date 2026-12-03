@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
-import { agesLabel, api, ApiError, eventPath, fullName, type ApiUser, type PageRole, type ProfilePage } from './api';
+import { agesLabel, api, ApiError, eventPath, fullName, yourLinkText, type ApiUser, type PageRole, type ProfilePage } from './api';
 import { AuthScreen } from './AuthScreen';
 import { longDate, StatusBadge, timeLabel } from './AvailabilityScreen';
 import { Button, Card, confirm, Message } from './ui';
@@ -105,6 +105,7 @@ export function PersonScreen({
           {role === 'coach' ? 'Coach' : 'Player'} · @{person.username}
         </Text>
         {isMe && <Text style={[line, { color: t.muted }]}>This is your page. Share its address so people can find you.</Text>}
+        {page.yourLink && <Text style={[line, { color: t.text, fontWeight: '600' }]}>{yourLinkText(page.yourLink)}</Text>}
         {user && !isMe && (
           <View style={{ marginTop: 12 }}>
             {page.friendship?.status === 'accepted' ? (
@@ -120,7 +121,7 @@ export function PersonScreen({
           <Message text={error} />
           {note && <Message kind="success" text={note} />}
         </View>
-        {page.canSeeStats && !isMe && (
+        {page.canSeeStats && !isMe && person.type !== 'youth' && (
           <View style={{ marginTop: 12 }}>
             <Button label="See their stats" kind="secondary" onPress={onOpenPlayers} />
           </View>

@@ -21,7 +21,7 @@ services:
       # Your Resend API key. Entered in the Render dashboard, never committed.
       - key: RESEND_API_KEY
         sync: false
-      # A sender on a domain you verified in Resend, e.g. Shot Tracker <no-reply@yourdomain.com>
+      # A sender on a domain you verified in Resend, e.g. EveryGameHQ <no-reply@yourdomain.com>
       - key: EMAIL_FROM
         sync: false
       # Where login link pages send the child: the app's scheme in a real build.

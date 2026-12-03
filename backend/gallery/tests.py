@@ -166,6 +166,18 @@ class MediaTests(GalleryTestCase):
         self.assertEqual(MediaTag.objects.get().status, 'declined')
         self.assertEqual(client_for(self.sam).get('/api/media/').data['tagged'], [])
 
+    def test_tagging_an_earlier_upload(self):
+        self.befriend(self.alex, self.sam)
+        media = self.upload(self.alex)
+        res = client_for(self.alex).post(f'/api/media/{media["id"]}/tags/', {'userId': self.sam.id}, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual([(t['person']['firstName'], t['status']) for t in res.data['tags']], [('Sam', 'pending')])
+        self.assertIn('media_tag', kinds(self.sam))
+        # Not twice, not someone they can't tag, and only on their own uploads.
+        self.assertEqual(client_for(self.alex).post(f'/api/media/{media["id"]}/tags/', {'userId': self.sam.id}, format='json').status_code, 400)
+        self.assertEqual(client_for(self.alex).post(f'/api/media/{media["id"]}/tags/', {'userId': self.coach.id}, format='json').status_code, 400)
+        self.assertEqual(client_for(self.sam).post(f'/api/media/{media["id"]}/tags/', {'userId': self.sam.id}, format='json').status_code, 404)
+
     def test_parent_tagging_their_own_child_is_accepted_right_away(self):
         media = self.upload(self.sam, tags=[self.kid, self.sam])
         self.assertEqual([t['status'] for t in media['tags']], ['accepted', 'accepted'])
@@ -186,6 +198,10 @@ class MediaTests(GalleryTestCase):
         saved = Media.objects.get()
         self.assertTrue(saved.deleted)
         self.assertTrue(saved.file.storage.exists(saved.file.name))
+        # Its tags' notifications go away too.
+        media = self.upload(self.coach, tags=[self.kid])
+        client_for(self.coach).delete(f'/api/media/{media["id"]}/')
+        self.assertEqual(client_for(self.sam).get('/api/notifications/').data, {'notifications': [], 'unread': 0})
 
     def test_reporting_hides_it_until_reviewed(self):
         self.befriend(self.alex, self.sam)

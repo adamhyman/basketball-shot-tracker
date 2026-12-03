@@ -20,10 +20,10 @@ EMAIL_TYPES = {
 }
 
 MESSAGES = {
-    VerificationCode.Purpose.VERIFY_EMAIL: ('Verify your email', 'Your Shot Tracker verification code is {code}.'),
+    VerificationCode.Purpose.VERIFY_EMAIL: ('Verify your email', 'Your EveryGameHQ verification code is {code}.'),
     VerificationCode.Purpose.LOGIN: (
-        'Your Shot Tracker login code',
-        'Your Shot Tracker login code is {code}. It expires in 15 minutes.',
+        'Your EveryGameHQ login code',
+        'Your EveryGameHQ login code is {code}. It expires in 15 minutes.',
     ),
 }
 

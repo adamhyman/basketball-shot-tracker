@@ -46,6 +46,8 @@ export function PhotosScreen({ user }: { user: ApiUser }) {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // The upload whose Tag people list is open.
+  const [tagging, setTagging] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -115,6 +117,13 @@ export function PhotosScreen({ user }: { user: ApiUser }) {
     run(`report-${m.id}`, async () => (await api.reportMedia(m.id, '')).detail);
   };
 
+  const tagLater = (m: Media, person: { id: number; name: string; isYou: boolean }) =>
+    run(`tag-${m.id}-${person.id}`, async () => {
+      const saved = await api.tagPerson(m.id, person.id);
+      const tag = saved.tags?.find((x) => x.person.id === person.id);
+      return tag?.status === 'pending' ? `Tagged ${person.name}. They (or their parent) will be asked to accept.` : `Tagged ${person.isYou ? 'you' : person.name}.`;
+    });
+
   const toggleTag = (id: number) => setTags((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
   const body = { color: t.mutedStrong, lineHeight: 20 };
@@ -171,7 +180,29 @@ export function PhotosScreen({ user }: { user: ApiUser }) {
                   <MediaView media={m} />
                   {!!m.caption && <Text style={{ color: t.text }}>{m.caption}</Text>}
                   {!!m.tags?.length && <Text style={{ color: t.muted, fontSize: 13 }}>Tagged: {tagLine(m)}</Text>}
-                  <Button label="Delete" kind="secondary" onPress={() => remove(m)} busy={busy === `delete-${m.id}`} />
+                  {tagging === m.id && (
+                    <View style={{ borderTopWidth: 1, borderTopColor: t.grid, paddingTop: 6 }}>
+                      {people
+                        .filter((p) => !m.tags?.some((x) => x.person.id === p.id))
+                        .map((p) => (
+                          <View key={p.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}>
+                            <Text style={{ flex: 1, color: t.text }}>{p.isYou ? `${p.name} (you)` : p.name}</Text>
+                            <Button label="Tag" kind="secondary" onPress={() => tagLater(m, p)} busy={busy === `tag-${m.id}-${p.id}`} />
+                          </View>
+                        ))}
+                      {people.every((p) => m.tags?.some((x) => x.person.id === p.id)) && (
+                        <Text style={{ color: t.muted }}>Everyone you can tag is already tagged.</Text>
+                      )}
+                    </View>
+                  )}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <Button
+                      label={tagging === m.id ? 'Done tagging' : 'Tag people'}
+                      kind="secondary"
+                      onPress={() => setTagging((prev) => (prev === m.id ? null : m.id))}
+                    />
+                    <Button label="Delete" kind="secondary" onPress={() => remove(m)} busy={busy === `delete-${m.id}`} />
+                  </View>
                 </View>
               ))}
             </View>

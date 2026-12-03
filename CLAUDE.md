@@ -15,7 +15,8 @@ Backend (uses `uv`, Python 3.15):
 ```sh
 cd backend
 uv run manage.py migrate
-uv run manage.py ensure_test_user        # dev-only account: log in as "q" with code 000000
+uv run manage.py seed_test_users         # dev-only accounts that log in with code 000000: "q", plus a linked
+                                         # coach, parent, grandparent, youth, and player (usernames match)
 uv run manage.py runserver 0.0.0.0:8000
 uv run manage.py test                    # all tests
 uv run manage.py test accounts.tests.UsernameTests.test_taken_whatever_the_case   # one test
@@ -34,7 +35,7 @@ npm run typecheck         # tsc --noEmit; there is no linter or JS test suite
 npx expo export --platform web --output-dir <dir>   # full web build, to check it compiles
 ```
 
-In development the website auto-logs in as the test account if there's no saved session, and calls the API at `http://localhost:8000` (`EXPO_PUBLIC_API_URL` overrides it). Don't start Expo with `CI=1`: Metro then stops watching files, so edits never reach the website.
+In development the website auto-logs in as "q" if there's no saved session, and a yellow bar at the top switches between the test accounts. It calls the API at `http://localhost:8000` (`EXPO_PUBLIC_API_URL` overrides it). Don't start Expo with `CI=1`: Metro then stops watching files, so edits never reach the website.
 
 Locally, with no `DATABASE_URL` the backend uses SQLite, and with no `RESEND_API_KEY` emails are printed in the runserver terminal (and saved to `SentEmail`).
 

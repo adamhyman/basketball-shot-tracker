@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Basketball Shot Tracker",
+    "name": "EveryGameHQ",
     "slug": "basketball-shot-tracker",
     "scheme": "shottracker",
     "version": "1.0.0",
@@ -11,8 +11,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Shot Tracker uses your photos so you can choose a profile picture.",
-          "cameraPermission": "Shot Tracker uses the camera so you can take a profile picture.",
+          "photosPermission": "EveryGameHQ uses your photos so you can choose a profile picture.",
+          "cameraPermission": "EveryGameHQ uses the camera so you can take a profile picture.",
           "microphonePermission": false
         }
       ]

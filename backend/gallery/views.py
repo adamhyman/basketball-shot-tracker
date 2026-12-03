@@ -104,11 +104,11 @@ def friends(request):
     if them == me:
         return error("You can't be friends with yourself.")
     if them.type == User.Type.YOUTH and not parents_of(them):
-        return error(f"{first_name(them)} can't get friend requests until a parent joins Shot Tracker.")
+        return error(f"{first_name(them)} can't get friend requests until a parent joins EveryGameHQ.")
     youth = me.type == User.Type.YOUTH
     my_parents = parents_of(me) if youth else []
     if youth and not my_parents:
-        return error('Ask a parent to join Shot Tracker first. They approve your friend requests.')
+        return error('Ask a parent to join EveryGameHQ first. They approve your friend requests.')
     with transaction.atomic():
         found = open_friendship(me, them)
         if found is not None:
@@ -211,7 +211,7 @@ def add_tag(media, person, tagger):
         raise ValueError('You can only tag yourself, your children, players you coach, and your friends.')
     who = answerers(person)
     if not who:
-        raise ValueError(f"{first_name(person)} can't be tagged until a parent joins Shot Tracker to approve tags.")
+        raise ValueError(f"{first_name(person)} can't be tagged until a parent joins EveryGameHQ to approve tags.")
     if MediaTag.objects.filter(media=media, person=person).exists():
         raise ValueError(f'{first_name(person)} is already tagged.')
     tag = MediaTag(media=media, person=person, tagged_by=tagger)

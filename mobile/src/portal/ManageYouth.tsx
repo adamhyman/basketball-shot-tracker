@@ -8,6 +8,7 @@ import {
   ApiError,
   fullName,
   pagePath,
+  RELATIONSHIPS,
   showDate,
   toIsoDate,
   typeDate,
@@ -15,29 +16,28 @@ import {
   validUsername,
   type ApiLink,
   type ApiUser,
+  type Relationship,
   type SyncData,
 } from './api';
 import { ProfilePhoto } from './ProfilePhoto';
-import { Button, Card, Choice, confirm, copy, Field, Message } from './ui';
+import { Button, Card, Checkbox, Choice, confirm, copy, Field, Message } from './ui';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
 // Adds a youth, or edits one this user manages. The server links a new youth to whoever added them,
 // and emails an invite when the parent email is new.
-const ADDER_ROLES: { key: ApiLink['role']; label: string }[] = [
-  { key: 'parent', label: 'Parent' },
-  { key: 'coach', label: 'Coach' },
-];
-
 export function YouthForm({
   youth,
-  bothRoles = false,
+  isCoach = false,
+  isParent = false,
   onSaved,
   onCancel,
 }: {
   youth?: ApiUser;
-  // Whoever's adding them is a coach and a parent, so they say which they are to this player.
-  bothRoles?: boolean;
+  // The adder's account roles. A coach says whether they're the player's coach, family, or both; a parent who
+  // isn't a coach is family.
+  isCoach?: boolean;
+  isParent?: boolean;
   onSaved: (data: SyncData, id: number, note: string | null) => void;
   onCancel?: () => void;
 }) {
@@ -50,7 +50,11 @@ export function YouthForm({
   const [phone, setPhone] = useState(youth?.phone ?? '');
   const [parentEmail, setParentEmail] = useState(youth?.parentEmail ?? '');
   const [parentPhone, setParentPhone] = useState(youth?.parentPhone ?? '');
-  const [role, setRole] = useState<ApiLink['role']>('parent');
+  // A coach starts as just their coach (or family, if they're a parent too); anyone else is family.
+  const [asCoach, setAsCoach] = useState(isCoach && !isParent);
+  const [asFamily, setAsFamily] = useState(!isCoach || isParent);
+  const [relationship, setRelationship] = useState<Relationship>('parent');
+  const asParent = !youth && asFamily;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -65,6 +69,10 @@ export function YouthForm({
     }
     setError(null);
     setBusy(true);
+    if (!youth && !asCoach && !asFamily) {
+      setError("Check whether you're their coach, family, or both.");
+      return;
+    }
     const isoBirthDate = toIsoDate(birthDate);
     if (!isoBirthDate) {
       setError('Enter the date of birth as MM/DD/YYYY.');
@@ -83,7 +91,8 @@ export function YouthForm({
           return;
         }
       } else {
-        id = (await api.addYouth(fields, bothRoles ? role : undefined)).user.id;
+        const roles: ApiLink['role'][] = [...(asCoach ? ['coach' as const] : []), ...(asFamily ? ['parent' as const] : [])];
+        id = (await api.addYouth(fields, roles, asParent ? relationship : undefined)).user.id;
         res = await api.load();
       }
       const newParentEmail = parentEmail.trim().toLowerCase();
@@ -99,10 +108,22 @@ export function YouthForm({
   return (
     <View>
       <Message text={error} />
-      {!youth && bothRoles && (
+      {!youth && isCoach && (
         <View style={{ marginBottom: 12 }}>
-          <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 6 }}>I'm their</Text>
-          <Choice options={ADDER_ROLES} value={role} onChange={setRole} />
+          <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 2 }}>I'm their (check all that apply)</Text>
+          <Checkbox checked={asCoach} label="Coach" onPress={() => setAsCoach((v) => !v)} />
+          <Checkbox
+            checked={asFamily}
+            label="Family (parent or guardian)"
+            detail="Family can approve their tags and friend requests, sign them up for events, and make login links."
+            onPress={() => setAsFamily((v) => !v)}
+          />
+        </View>
+      )}
+      {asParent && (
+        <View style={{ marginBottom: 12 }}>
+          <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 6 }}>How are you related to them?</Text>
+          <Choice options={RELATIONSHIPS} value={relationship} onChange={setRelationship} />
         </View>
       )}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
@@ -260,7 +281,7 @@ export function ManageYouth({
         </>
       )}
 
-      <Text style={sectionTitle}>Invite a parent</Text>
+      <Text style={sectionTitle}>Invite a parent / guardian</Text>
       {!youth.parentEmail && !youth.parentPhone ? (
         <Text style={body}>Add a parent's email or phone to invite them to follow {kid}.</Text>
       ) : (
@@ -309,8 +330,8 @@ export function ManageYouth({
                     kind="secondary"
                     onPress={() =>
                       Linking.openURL(
-                        `mailto:${youth.email}?subject=${encodeURIComponent('Your Shot Tracker login')}&body=${encodeURIComponent(
-                          `Open this link on your phone to log in to Shot Tracker:\n${loginUrl}`,
+                        `mailto:${youth.email}?subject=${encodeURIComponent('Your EveryGameHQ login')}&body=${encodeURIComponent(
+                          `Open this link on your phone to log in to EveryGameHQ:\n${loginUrl}`,
                         )}`,
                       )
                     }

@@ -53,9 +53,12 @@ def profile_page(request, role, username):
     viewer = request.user
     data = {'user': public_json(person), 'role': role, 'friendship': friendship_for_viewer(viewer, person)}
     if role == 'player':
+        link = Link.objects.filter(manager=viewer, member=person, deleted=False).first() if viewer.is_authenticated else None
         # Their stats stay private: only they and their coaches and parents can open them.
-        data['canSeeStats'] = viewer.is_authenticated and (
-            viewer == person or Link.objects.filter(manager=viewer, member=person, deleted=False).exists()
+        data['canSeeStats'] = viewer.is_authenticated and (viewer == person or link is not None)
+        # How the viewer is linked to them, if they coach or are family to them.
+        data['yourLink'] = (
+            {'role': link.role, 'relationship': link.relationship or None, 'alsoCoach': link.also_coach} if link else None
         )
         return Response(data)
 
@@ -167,7 +170,8 @@ def waiting_for_answer():
 @api_view(['GET'])
 def notifications(request):
     """Your notifications, newest first, and how many you haven't read."""
-    mine = Notification.objects.filter(user=request.user).select_related(
+    # A tag on a photo or video that's since been deleted has nothing left to show.
+    mine = Notification.objects.filter(user=request.user).exclude(media_tag__media__deleted=True).select_related(
         'coach_request__coach', 'coach_request__youth', 'coach_request__requested_by',
         'friendship__from_user', 'friendship__to_user',
         'media_tag__person', 'media_tag__tagged_by', 'media_tag__media__uploaded_by',

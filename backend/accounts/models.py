@@ -193,9 +193,23 @@ class Link(SyncedModel):
         COACH = 'coach', 'Coach'
         PARENT = 'parent', 'Parent'
 
+    class Relationship(models.TextChoices):
+        PARENT = 'parent', 'Parent'
+        LEGAL_GUARDIAN = 'legal_guardian', 'Legal guardian'
+        GRANDPARENT = 'grandparent', 'Grandparent'
+        OLDER_SIBLING = 'older_sibling', 'Older sibling'
+        AUNT_UNCLE = 'aunt_uncle', 'Aunt or uncle'
+        OTHER_FAMILY = 'other_family', 'Other family'
+
     manager = models.ForeignKey(User, on_delete=models.CASCADE, related_name='member_links')
     member = models.ForeignKey(User, on_delete=models.CASCADE, related_name='manager_links')
+    # Parent here means parent or guardian: anyone in the family who manages the youth.
     role = models.CharField(max_length=10, choices=Role.choices)
+    # For the parent role, how they're related, only to describe them: every relationship can do the same things.
+    # Empty for coaches.
+    relationship = models.CharField(max_length=20, choices=Relationship.choices, blank=True)
+    # A parent or guardian who is also the youth's coach, like an aunt who coaches their team.
+    also_coach = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
@@ -213,6 +227,8 @@ class Link(SyncedModel):
             'managerId': self.manager_id,
             'memberId': self.member_id,
             'role': self.role,
+            'relationship': self.relationship or None,
+            'alsoCoach': self.also_coach,
             'updatedAt': round(self.updated_at.timestamp() * 1000),
             'deleted': self.deleted,
         }

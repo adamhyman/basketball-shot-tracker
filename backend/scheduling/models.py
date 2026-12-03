@@ -70,7 +70,7 @@ class CoachEvent(models.Model):
     location = models.ForeignKey(CoachLocation, on_delete=models.PROTECT, related_name='events')
     # How many people can come. None means no limit.
     capacity = models.PositiveSmallIntegerField(null=True, blank=True)
-    # Spots held for people who aren't on Shot Tracker.
+    # Spots held for people who aren't on EveryGameHQ.
     reserved = models.PositiveSmallIntegerField(default=0)
     # Ages allowed, on the event's date. Either can be left off.
     min_age = models.PositiveSmallIntegerField(null=True, blank=True)

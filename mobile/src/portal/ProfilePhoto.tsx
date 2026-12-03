@@ -12,7 +12,7 @@ const SIZE = 96;
 
 async function pickPhoto(source: 'camera' | 'library') {
   if (source === 'camera' && !(await ImagePicker.requestCameraPermissionsAsync()).granted) {
-    throw new Error("Shot Tracker can't use the camera. You can allow it in your phone's Settings.");
+    throw new Error("EveryGameHQ can't use the camera. You can allow it in your phone's Settings.");
   }
   const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1], quality: 1 };
   const result = source === 'camera' ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
