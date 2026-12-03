@@ -207,6 +207,9 @@ APP_INVITE_URL = os.environ.get('APP_INVITE_URL', 'shottracker://invite')
 # while developing the texts are printed in the runserver terminal.
 TWILIO_ACCOUNT_SID = os.environ.get('TWILIO_ACCOUNT_SID', '')
 TWILIO_AUTH_TOKEN = os.environ.get('TWILIO_AUTH_TOKEN', '')
+# Or, in place of the auth token, an API key (its SID starts with SK) and its secret.
+TWILIO_API_KEY = os.environ.get('TWILIO_API_KEY', '')
+TWILIO_API_SECRET = os.environ.get('TWILIO_API_SECRET', '')
 # The number texts come from, like +15551234567.
 TWILIO_FROM = os.environ.get('TWILIO_FROM', '')
 

@@ -1,4 +1,5 @@
-"""Text messages, through Twilio when TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM are set.
+"""Text messages, through Twilio when TWILIO_ACCOUNT_SID, TWILIO_FROM, and either TWILIO_AUTH_TOKEN or
+TWILIO_API_KEY and TWILIO_API_SECRET are set.
 While developing without them, texts are printed in the runserver terminal instead."""
 
 import base64
@@ -27,10 +28,14 @@ def send_text(to, body):
         sys.stdout.write(f'Text to {to}:\n{body}\n{"-" * 79}\n')
         return
     sid = settings.TWILIO_ACCOUNT_SID
+    if settings.TWILIO_API_KEY:
+        login = f'{settings.TWILIO_API_KEY}:{settings.TWILIO_API_SECRET}'
+    else:
+        login = f'{sid}:{settings.TWILIO_AUTH_TOKEN}'
     request = urllib.request.Request(
         f'https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json',
         data=urllib.parse.urlencode({'To': to, 'From': settings.TWILIO_FROM, 'Body': body}).encode(),
-        headers={'Authorization': 'Basic ' + base64.b64encode(f'{sid}:{settings.TWILIO_AUTH_TOKEN}'.encode()).decode()},
+        headers={'Authorization': 'Basic ' + base64.b64encode(login.encode()).decode()},
     )
     try:
         with urllib.request.urlopen(request, timeout=10) as response:

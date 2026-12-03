@@ -46,9 +46,19 @@ services:
         sync: false
       - key: MEDIA_SECRET_ACCESS_KEY
         sync: false
+      # Texted login codes, through Twilio. Entered in the Render dashboard. The account SID starts with AC,
+      # the API key's SID with SK; TWILIO_FROM is the Twilio number, like +15551234567.
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_API_KEY
+        sync: false
+      - key: TWILIO_API_SECRET
+        sync: false
+      - key: TWILIO_FROM
+        sync: false
       # The parents and coaches website below. Change it if Render gives the site a different address.
       - key: WEB_APP_URL
-        value: https://everygamehq.com
+        value: https://www.everygamehq.com
 
   # The parents and coaches website: the Expo app's web build, served as static files (free).
   - type: web
