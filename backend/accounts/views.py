@@ -1,5 +1,6 @@
 import base64
 import binascii
+import logging
 from urllib.parse import urlencode
 
 from django.conf import settings
@@ -24,6 +25,9 @@ from sync.models import next_version
 from .login_links import create_link, use_link
 from .models import Link, ProfilePhoto, User, VerificationCode, normalize_email, normalize_phone
 from .profiles import ADULT_ACCOUNT_AGE, apply_profile, parse_id
+
+
+logger = logging.getLogger(__name__)
 
 
 def error(message, code=status.HTTP_400_BAD_REQUEST):
@@ -100,7 +104,11 @@ def register(request):
     except IntegrityError:  # someone else registered the same email or phone a moment ago
         return error('An account with this email or phone number already exists. Log in instead.', 409)
     via = 'email' if email else 'phone'
-    send_code(user, VerificationCode.Purpose.LOGIN, via, triggered_by=user)
+    try:
+        send_code(user, VerificationCode.Purpose.LOGIN, via, triggered_by=user)
+    except OSError:
+        logger.exception('Could not send a sign-up code')
+        return error("Your account is made, but we couldn't text a code to that number. Try logging in again in a few minutes.", 502)
     return Response({'detail': f'We sent a code to {email or phone}.', 'identifier': email or phone}, status=status.HTTP_201_CREATED)
 
 
@@ -123,6 +131,9 @@ def login_code_start(request):
             send_code(user, VerificationCode.Purpose.LOGIN, via)
         except sms.Unavailable:
             return error("We can't text codes yet. Use your email instead.")
+        except OSError:
+            logger.exception('Could not send a login code')
+            return error(f"We couldn't send a code to {contact} just now. Try again in a few minutes, or use your email.", 502)
     return Response({'detail': f"If there's an account for {contact}, we sent it a code. It expires in 15 minutes."})
 
 
