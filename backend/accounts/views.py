@@ -23,7 +23,7 @@ from .codes import send_code, use_code
 from sync.models import next_version
 
 from .login_links import create_link, use_link
-from .models import Link, ProfilePhoto, User, VerificationCode, family_decides, normalize_email, normalize_phone, public_json
+from .models import Link, Notification, ProfilePhoto, User, VerificationCode, family_decides, normalize_email, normalize_phone, public_json
 from .profiles import ADULT_ACCOUNT_AGE, OWN_ACCOUNT_AGE, apply_profile, parse_birth_date, parse_id
 
 
@@ -36,7 +36,7 @@ def error(message, code=status.HTTP_400_BAD_REQUEST):
 
 def logged_in(user, code=status.HTTP_200_OK):
     token, _ = Token.objects.get_or_create(user=user)
-    return Response({'token': token.key, 'user': user.to_json()}, status=code)
+    return Response({'token': token.key, 'user': user.own_json()}, status=code)
 
 
 class LoginCodeThrottle(AnonRateThrottle):
@@ -187,7 +187,7 @@ def logout(request):
 
 @api_view(['GET'])
 def me(request):
-    return Response(request.user.to_json())
+    return Response(request.user.own_json())
 
 
 def roles_from(data):
@@ -223,7 +223,7 @@ def change_account_type(request):
     user.set_roles(roles)
     user.updated_at = timezone.now()
     user.save()
-    return Response(user.to_json())
+    return Response(user.own_json())
 
 
 @api_view(['POST'])
@@ -245,7 +245,7 @@ def verify_email_confirm(request):
         return error('That code is wrong or has expired.')
     user.email_verified = True
     user.save(update_fields=['email_verified'])
-    return Response(user.to_json())
+    return Response(user.own_json())
 
 
 @api_view(['POST'])
@@ -341,8 +341,7 @@ def youth_create(request):
             manager=user, member=youth, role=role, relationship=relationship, also_coach=also_coach,
             updated_at=timezone.now(), version=next_version(),
         )
-        if invite_parent:
-            invites.email_invite(request, youth, user)
+        invites.invite_new_parent(request, youth, user, invite_parent)
     return Response({'user': youth.to_json(), 'link': link.to_json()}, status=status.HTTP_201_CREATED)
 
 
@@ -435,6 +434,31 @@ def parent_invite_accept(request):
         if user.type == User.Type.YOUTH or user.pk in (invite.youth_id, invite.invited_by_id):
             return error("This invite is for the youth's parent.", status.HTTP_403_FORBIDDEN)
         invites.accept(invite, user)
+    return Response({'youth': invite.youth.to_json(full=False)})
+
+
+@api_view(['POST'])
+def parent_invite_answer(request, invite_id):
+    """POST {answer: "accept" or "decline"}: a parent answers an invite from their Notifications page. Accepting
+    links them to the youth as a parent, like opening the invite link."""
+    answer = request.data.get('answer')
+    if answer not in ('accept', 'decline'):
+        return error('answer must be accept or decline.')
+    with transaction.atomic():
+        note = (
+            Notification.objects.select_for_update(of=('self',))
+            .filter(user=request.user, kind=Notification.Kind.PARENT_INVITE, parent_invite_id=invite_id)
+            .select_related('parent_invite__youth', 'parent_invite__invited_by')
+            .first()
+        )
+        if note is None or note.answer or not invites.still_good(note.parent_invite):
+            return error('This invite is expired or no longer valid. Ask for a new one.', status.HTTP_404_NOT_FOUND)
+        invite = note.parent_invite
+        if answer == 'accept':
+            invites.accept(invite, request.user)
+        else:
+            Notification.objects.filter(pk=note.pk).update(answer=Notification.Answer.DECLINED, read=True)
+            invite.delete()
     return Response({'youth': invite.youth.to_json(full=False)})
 
 

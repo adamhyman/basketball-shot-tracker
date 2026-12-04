@@ -82,6 +82,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     # What an adult can be, any or all at once. A youth is a player, added by a coach or parent.
     ROLES = ('player', 'coach', 'parent')
 
+    # Features only some people see while they're being tried out, turned on per account in the admin.
+    class BetaFeature(models.TextChoices):
+        MULTISPORT = 'multisport', 'Multi-sport'
+
     first_name = models.CharField(max_length=150, blank=True)
     last_name = models.CharField(max_length=150, blank=True)
     # Either one can be used to log in, so each must be unique when set.
@@ -105,6 +109,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     # True once the person runs the account themselves: they signed up, or logged in with a code. Until then,
     # the coach or parent who added them manages it. A login link from a parent doesn't count.
     claimed = models.BooleanField(default=False)
+    # BetaFeature values this person sees. Everyone else sees the app without them.
+    beta_features = models.JSONField(default=list, blank=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     date_joined = models.DateTimeField(default=timezone.now)
@@ -176,6 +182,13 @@ class User(AbstractBaseUser, PermissionsMixin):
                 'updatedAt': round(self.updated_at.timestamp() * 1000),
             }
         return data
+
+    def own_json(self):
+        """The account as its owner sees it, with what only they need, like their beta features."""
+        return self.to_json() | {'betaFeatures': self.beta_features}
+
+    def has_beta(self, feature):
+        return feature in self.beta_features
 
 
 def public_json(user):
@@ -335,6 +348,13 @@ class Notification(models.Model):
         GUARDIAN_REQUEST = 'guardian_request', 'Parent or guardian request'
         # To the player: the parent or guardian answered.
         GUARDIAN_REQUEST_ANSWERED = 'guardian_request_answered', 'Parent or guardian request answered'
+        # To a parent who already has an account: a coach or parent listed their email or phone as a youth's
+        # parent's. They accept or decline it there, like opening the invite link.
+        PARENT_INVITE = 'parent_invite', 'Parent invite'
+
+    class Answer(models.TextChoices):
+        ACCEPTED = 'accepted'
+        DECLINED = 'declined'
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
     kind = models.CharField(max_length=30, choices=Kind.choices)
@@ -344,6 +364,12 @@ class Notification(models.Model):
     guardian_request = models.ForeignKey(
         GuardianRequest, on_delete=models.CASCADE, null=True, blank=True, related_name='+'
     )
+    # For a parent invite: the invite (gone once it's answered, replaced, or no longer valid), who it's about and
+    # from, and the parent's answer.
+    parent_invite = models.ForeignKey('ParentInvite', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    youth = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True, related_name='+')
+    invited_by = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True, related_name='+')
+    answer = models.CharField(max_length=10, choices=Answer.choices, blank=True)
     read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -363,6 +389,21 @@ class Notification(models.Model):
             'friendship': self.friendship.to_json() if self.friendship else None,
             'mediaTag': self.media_tag.to_json() if self.media_tag else None,
             'guardianRequest': self.guardian_request.to_json() if self.guardian_request else None,
+            'parentInvite': self.parent_invite_json() if self.kind == self.Kind.PARENT_INVITE else None,
+        }
+
+    def parent_invite_json(self):
+        from .invites import still_good
+
+        if self.answer:
+            status = self.answer
+        else:
+            status = 'pending' if still_good(self.parent_invite) else 'expired'
+        return {
+            'id': self.parent_invite_id if status == 'pending' else None,
+            'status': status,
+            'youth': self.youth.to_json(full=False),
+            'invitedBy': self.invited_by.to_json(full=False),
         }
 
 

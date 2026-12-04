@@ -1,21 +1,24 @@
 import time
 
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.invites import accept, create_invite, find_invite
 from accounts.models import Link, User
-from tracker.models import PracticeSession, Shot
+from tracker.models import PracticeLocation, PracticeSession, Stat
+
+from .models import next_version
 
 # A time in milliseconds, as the app sends them: a day from now, so edits are newer than what the server made.
 T = round(time.time() * 1000) + 86_400_000
 
 
 def shot(client_id, player, updated_at=T, **fields):
-    """A shot as a phone sends it before it has synced: with a clientId, no id."""
+    """A basketball shot as a phone sends it before it has synced: with a clientId, no id."""
     return {
-        'clientId': client_id, 'playerId': player, 'x': 25, 'y': 20, 'result': 'made', 'date': T,
-        'updatedAt': updated_at,
+        'clientId': client_id, 'playerId': player, 'sport': 'basketball', 'kind': 'shot', 'x': 25, 'y': 20,
+        'outcome': 'made', 'date': T, 'updatedAt': updated_at,
     } | fields
 
 
@@ -43,70 +46,70 @@ class SyncTests(TestCase):
     def test_ids_are_numbers_the_server_assigns(self):
         kid = self.add_player(self.coach)
         self.assertIsInstance(kid, int)
-        res = self.sync(self.coach, {'shots': [shot('a1', kid), shot('a2', self.coach.pk)]})
+        res = self.sync(self.coach, {'stats': [shot('a1', kid), shot('a2', self.coach.pk)]})
         self.assertEqual(res['rejected'], [])
-        shots = {s['clientId']: s for s in res['changes']['shots']}
+        shots = {s['clientId']: s for s in res['changes']['stats']}
         self.assertEqual(set(shots), {'a1', 'a2'})
         self.assertTrue(all(isinstance(s['id'], int) for s in shots.values()))
-        saved = Shot.objects.get(pk=shots['a1']['id'])
+        saved = Stat.objects.get(pk=shots['a1']['id'])
         self.assertEqual((saved.player_id, saved.recorded_by, saved.client_id), (kid, self.coach, 'a1'))
 
     def test_sending_a_sync_again_doesnt_duplicate_records(self):
         kid = self.add_player(self.coach)
-        first = self.sync(self.coach, {'shots': [shot('a1', kid)]})
-        again = self.sync(self.coach, {'shots': [shot('a1', kid)]})
+        first = self.sync(self.coach, {'stats': [shot('a1', kid)]})
+        again = self.sync(self.coach, {'stats': [shot('a1', kid)]})
         self.assertEqual(again['rejected'], [])
-        self.assertEqual(Shot.objects.count(), 1)
-        self.assertEqual(again['changes']['shots'][0]['id'], first['changes']['shots'][0]['id'])
+        self.assertEqual(Stat.objects.count(), 1)
+        self.assertEqual(again['changes']['stats'][0]['id'], first['changes']['stats'][0]['id'])
 
     def test_client_ids_only_need_to_be_unique_per_user(self):
-        self.sync(self.coach, {'shots': [shot('a1', self.coach.pk)]})
-        self.sync(self.other, {'shots': [shot('a1', self.other.pk)]})
-        self.assertEqual(Shot.objects.count(), 2)
+        self.sync(self.coach, {'stats': [shot('a1', self.coach.pk)]})
+        self.sync(self.other, {'stats': [shot('a1', self.other.pk)]})
+        self.assertEqual(Stat.objects.count(), 2)
 
     def test_new_records_need_a_client_id(self):
-        res = self.sync(self.coach, {'shots': [shot(None, self.coach.pk), shot('x' * 65, self.coach.pk)]})
+        res = self.sync(self.coach, {'stats': [shot(None, self.coach.pk), shot('x' * 65, self.coach.pk)]})
         self.assertEqual(len(res['rejected']), 2)
-        self.assertEqual(Shot.objects.count(), 0)
+        self.assertEqual(Stat.objects.count(), 0)
 
     def test_synced_records_are_edited_by_id(self):
-        cursor_res = self.sync(self.coach, {'shots': [shot('a1', self.coach.pk)]})
-        shot_id = cursor_res['changes']['shots'][0]['id']
-        res = self.sync(self.coach, {'shots': [shot(None, self.coach.pk, id=shot_id, result='missed', updatedAt=T + 1)]})
+        cursor_res = self.sync(self.coach, {'stats': [shot('a1', self.coach.pk)]})
+        shot_id = cursor_res['changes']['stats'][0]['id']
+        res = self.sync(self.coach, {'stats': [shot(None, self.coach.pk, id=shot_id, outcome='missed', updatedAt=T + 1)]})
         self.assertEqual(res['rejected'], [])
-        self.assertEqual(Shot.objects.get(pk=shot_id).result, 'missed')
-        res = self.sync(self.coach, {'shots': [shot(None, self.coach.pk, id=999999)]})
+        self.assertEqual(Stat.objects.get(pk=shot_id).outcome, 'missed')
+        res = self.sync(self.coach, {'stats': [shot(None, self.coach.pk, id=999999)]})
         self.assertEqual(res['rejected'][0]['reason'], 'No record has that id.')
 
     def test_first_sync_returns_everything_visible(self):
         kid = self.add_player(self.coach)
-        self.sync(self.coach, {'shots': [shot('a1', kid)]})
+        self.sync(self.coach, {'stats': [shot('a1', kid)]})
         res = self.sync(self.coach)
         self.assertEqual({u['id'] for u in res['changes']['users']}, {self.coach.pk, kid})
         self.assertEqual([l['memberId'] for l in res['changes']['links']], [kid])
-        self.assertEqual([s['clientId'] for s in res['changes']['shots']], ['a1'])
+        self.assertEqual([s['clientId'] for s in res['changes']['stats']], ['a1'])
 
     def test_cursor_returns_only_newer_changes(self):
         kid = self.add_player(self.coach)
-        cursor = self.sync(self.coach, {'shots': [shot('a1', kid)]})['cursor']
-        self.assertEqual(self.sync(self.coach, cursor=cursor)['changes']['shots'], [])
-        self.sync(self.coach, {'shots': [shot('a2', kid)]})
-        self.assertEqual([s['clientId'] for s in self.sync(self.coach, cursor=cursor)['changes']['shots']], ['a2'])
+        cursor = self.sync(self.coach, {'stats': [shot('a1', kid)]})['cursor']
+        self.assertEqual(self.sync(self.coach, cursor=cursor)['changes']['stats'], [])
+        self.sync(self.coach, {'stats': [shot('a2', kid)]})
+        self.assertEqual([s['clientId'] for s in self.sync(self.coach, cursor=cursor)['changes']['stats']], ['a2'])
 
     def test_users_cant_see_or_record_for_others(self):
         kid = self.add_player(self.coach)
-        self.sync(self.coach, {'shots': [shot('a1', kid)]})
-        res = self.sync(self.other, {'shots': [shot('b1', kid)]})
+        self.sync(self.coach, {'stats': [shot('a1', kid)]})
+        res = self.sync(self.other, {'stats': [shot('b1', kid)]})
         self.assertEqual(res['rejected'][0]['clientId'], 'b1')
-        self.assertEqual(res['changes']['shots'], [])
+        self.assertEqual(res['changes']['stats'], [])
         self.assertEqual([u['id'] for u in res['changes']['users']], [self.other.pk])
 
     def test_cant_change_someone_elses_record_by_its_id(self):
         kid = self.add_player(self.coach)
-        shot_id = self.sync(self.coach, {'shots': [shot('a1', kid)]})['changes']['shots'][0]['id']
-        res = self.sync(self.other, {'shots': [shot(None, self.other.pk, id=shot_id, updated_at=T + 1)]})
+        shot_id = self.sync(self.coach, {'stats': [shot('a1', kid)]})['changes']['stats'][0]['id']
+        res = self.sync(self.other, {'stats': [shot(None, self.other.pk, id=shot_id, updated_at=T + 1)]})
         self.assertEqual(res['rejected'][0]['reason'], 'Not allowed.')
-        self.assertEqual(Shot.objects.get(pk=shot_id).player_id, kid)
+        self.assertEqual(Stat.objects.get(pk=shot_id).player_id, kid)
 
     def test_users_and_links_cant_be_made_by_syncing(self):
         res = self.sync(self.coach, {
@@ -128,34 +131,34 @@ class SyncTests(TestCase):
         self.assertEqual(User.objects.get(pk=kid).first_name, 'Kiddo')
 
     def test_newer_edit_wins(self):
-        sent = self.sync(self.coach, {'shots': [shot('a1', self.coach.pk, updated_at=T + 10, result='missed')]})
-        shot_id = sent['changes']['shots'][0]['id']
-        res = self.sync(self.coach, {'shots': [shot('a1', self.coach.pk, updated_at=T + 5, result='made')]})
-        self.assertEqual(Shot.objects.get(pk=shot_id).result, 'missed')
+        sent = self.sync(self.coach, {'stats': [shot('a1', self.coach.pk, updated_at=T + 10, outcome='missed')]})
+        shot_id = sent['changes']['stats'][0]['id']
+        res = self.sync(self.coach, {'stats': [shot('a1', self.coach.pk, updated_at=T + 5, outcome='made')]})
+        self.assertEqual(Stat.objects.get(pk=shot_id).outcome, 'missed')
         # The phone with the older edit gets the newer one back.
-        self.assertEqual(res['changes']['shots'][0]['result'], 'missed')
+        self.assertEqual(res['changes']['stats'][0]['outcome'], 'missed')
 
     def test_delete_reaches_other_phones(self):
         kid = self.add_player(self.coach)
-        res = self.sync(self.coach, {'shots': [shot('a1', kid)]})
-        cursor, shot_id = res['cursor'], res['changes']['shots'][0]['id']
-        self.sync(self.coach, {'shots': [{'id': shot_id, 'updatedAt': T + 1, 'deleted': True}]})
+        res = self.sync(self.coach, {'stats': [shot('a1', kid)]})
+        cursor, shot_id = res['cursor'], res['changes']['stats'][0]['id']
+        self.sync(self.coach, {'stats': [{'id': shot_id, 'updatedAt': T + 1, 'deleted': True}]})
         res = self.sync(self.coach, cursor=cursor)
-        self.assertTrue(res['changes']['shots'][0]['deleted'])
+        self.assertTrue(res['changes']['stats'][0]['deleted'])
         # A fresh phone doesn't get deleted records at all.
-        self.assertEqual(self.sync(self.coach)['changes']['shots'], [])
+        self.assertEqual(self.sync(self.coach)['changes']['stats'], [])
 
     def test_deleting_a_record_that_never_synced_does_nothing(self):
-        res = self.sync(self.coach, {'shots': [{'clientId': 'a1', 'updatedAt': T, 'deleted': True}]})
+        res = self.sync(self.coach, {'stats': [{'clientId': 'a1', 'updatedAt': T, 'deleted': True}]})
         self.assertEqual(res['rejected'], [])
-        self.assertEqual(Shot.objects.count(), 0)
+        self.assertEqual(Stat.objects.count(), 0)
 
     def test_removing_a_link_stops_access(self):
         kid = self.add_player(self.coach)
         link_id = Link.objects.get(member_id=kid).pk
         res = self.sync(self.coach, {'links': [{'id': link_id, 'updatedAt': T + 1, 'deleted': True}]})
         self.assertEqual(res['rejected'], [])
-        res = self.sync(self.coach, {'shots': [shot('a1', kid)]})
+        res = self.sync(self.coach, {'stats': [shot('a1', kid)]})
         self.assertEqual(res['rejected'][0]['clientId'], 'a1')
 
     def test_links_can_only_be_deleted_by_syncing(self):
@@ -189,7 +192,7 @@ class SyncTests(TestCase):
 
     def test_newly_linked_manager_gets_the_players_whole_history(self):
         kid = self.add_player(self.coach)
-        self.sync(self.coach, {'shots': [shot('a1', kid)]})
+        self.sync(self.coach, {'stats': [shot('a1', kid)]})
         parent = User.objects.create_user('parent@example.com', 'pw-12345678', is_parent=True)
         cursor = self.sync(parent)['cursor']
         # The parent accepts an invite after the shot was recorded.
@@ -199,16 +202,16 @@ class SyncTests(TestCase):
         token, _ = create_invite(youth, self.coach, email='parent@example.com')
         accept(find_invite(token), parent)
         res = self.sync(parent, cursor=cursor)
-        self.assertEqual([s['clientId'] for s in res['changes']['shots']], ['a1'])
+        self.assertEqual([s['clientId'] for s in res['changes']['stats']], ['a1'])
 
     def test_claimed_player_sees_shots_their_coach_recorded(self):
         kid_id = self.add_player(self.coach)
-        self.sync(self.coach, {'shots': [shot('a1', kid_id)]})
+        self.sync(self.coach, {'stats': [shot('a1', kid_id)]})
         kid = User.objects.get(pk=kid_id)
         kid.set_password('pw-12345678')
         kid.save()
         res = self.sync(kid)
-        self.assertEqual([s['clientId'] for s in res['changes']['shots']], ['a1'])
+        self.assertEqual([s['clientId'] for s in res['changes']['stats']], ['a1'])
         self.assertEqual([m['id'] for m in res['changes']['followers']], [self.coach.pk])
         self.assertEqual(res['changes']['managers'], res['changes']['followers'])
 
@@ -217,23 +220,23 @@ class SyncTests(TestCase):
         kids = [User.objects.get(pk=self.add_player(parent)) for _ in range(2)]
         for kid in kids:
             # The same phone may reuse clientIds across the accounts logged in on it.
-            res = self.sync(kid, {'shots': [shot('a1', kid.pk), shot('a2', kid.pk)]})
+            res = self.sync(kid, {'stats': [shot('a1', kid.pk), shot('a2', kid.pk)]})
             self.assertEqual(res['rejected'], [])
-        self.assertEqual(Shot.objects.filter(player=kids[0]).count(), 2)
-        self.assertEqual(Shot.objects.filter(player=kids[1]).count(), 2)
-        self.assertEqual(len(self.sync(parent)['changes']['shots']), 4)
+        self.assertEqual(Stat.objects.filter(player=kids[0]).count(), 2)
+        self.assertEqual(Stat.objects.filter(player=kids[1]).count(), 2)
+        self.assertEqual(len(self.sync(parent)['changes']['stats']), 4)
 
     def test_bad_records_are_rejected_without_blocking_good_ones(self):
-        res = self.sync(self.coach, {'shots': [
+        res = self.sync(self.coach, {'stats': [
             shot('bad-x', self.coach.pk, x=80),
-            shot('bad-result', self.coach.pk, result='dunk'),
+            shot('bad-result', self.coach.pk, outcome='dunk'),
             shot('bad-time', self.coach.pk, updatedAt='yesterday'),
             shot('bad-player', 'someone'),
             'not an object',
             shot('good', self.coach.pk),
         ]})
         self.assertEqual(len(res['rejected']), 5)
-        self.assertEqual([s['clientId'] for s in res['changes']['shots']], ['good'])
+        self.assertEqual([s['clientId'] for s in res['changes']['stats']], ['good'])
 
     def test_practice_locations_and_sessions(self):
         res = self.sync(self.coach, {
@@ -283,6 +286,87 @@ class SyncTests(TestCase):
         # Someone who doesn't manage the player can't record for them.
         res = self.sync(self.other, {'practiceLocations': [{'clientId': 'x', 'playerId': kid, 'name': 'X', 'updatedAt': T}]})
         self.assertEqual(len(res['rejected']), 1)
+
+    def test_each_kind_of_stat_is_checked_against_its_sport(self):
+        me = self.coach.pk
+        res = self.sync(self.coach, {'stats': [
+            shot('ft', me, kind='free_throw', outcome='missed', x=None, y=None),
+            shot('reb', me, kind='rebound', outcome=None, x=None, y=None),
+            shot('no-place', me, x=None),
+            shot('bad-kind', me, kind='touchdown'),
+            shot('bad-outcome', me, kind='free_throw', outcome='madeFoul'),
+            shot('bad-detail', me, detail='big'),
+        ]})
+        self.assertEqual([r['clientId'] for r in res['rejected']], ['no-place', 'bad-kind', 'bad-outcome', 'bad-detail'])
+        stats = {s['clientId']: s for s in res['changes']['stats']}
+        self.assertEqual((stats['ft']['x'], stats['ft']['outcome']), (None, 'missed'))
+        self.assertEqual(stats['reb']['outcome'], None)
+
+    def test_a_stat_without_a_sport_is_basketball(self):
+        record = shot('a1', self.coach.pk)
+        del record['sport']
+        res = self.sync(self.coach, {'stats': [record]})
+        self.assertEqual(res['changes']['stats'][0]['sport'], 'basketball')
+
+    def test_drill_sessions(self):
+        kid = self.add_player(self.coach)
+        drill = {'drill': 'pound', 'sets': 3, 'date': T, 'updatedAt': T}
+        res = self.sync(self.coach, {'drillSessions': [
+            {'clientId': 'd1', 'playerId': kid} | drill,
+            {'clientId': 'mine'} | drill,
+            {'clientId': 'none', 'playerId': kid} | drill | {'sets': 0},
+            {'clientId': 'typo', 'playerId': kid} | drill | {'sets': 5000},
+            {'clientId': 'no-drill', 'playerId': kid} | drill | {'drill': ''},
+        ]})
+        self.assertEqual([r['clientId'] for r in res['rejected']], ['none', 'typo', 'no-drill'])
+        saved = {d['clientId']: d for d in res['changes']['drillSessions']}
+        self.assertEqual((saved['d1']['playerId'], saved['d1']['sets'], saved['d1']['sport']), (kid, 3, 'basketball'))
+        self.assertEqual(saved['mine']['playerId'], self.coach.pk)
+
+        # The player sees what their coach recorded; someone else can't see it or record for them.
+        self.assertEqual(len(self.sync(User.objects.get(pk=kid))['changes']['drillSessions']), 1)
+        res = self.sync(self.other, {'drillSessions': [{'clientId': 'x', 'playerId': kid} | drill]})
+        self.assertEqual((len(res['rejected']), res['changes']['drillSessions']), (1, []))
+
+        res = self.sync(self.coach, {'drillSessions': [{'id': saved['d1']['id'], 'updatedAt': T + 1, 'deleted': True}]})
+        self.assertEqual(res['rejected'], [])
+        self.assertEqual([d['clientId'] for d in self.sync(self.coach)['changes']['drillSessions']], ['mine'])
+
+    def test_soccer_has_no_stats_yet(self):
+        self.coach.beta_features = ['multisport']
+        self.coach.save()
+        res = self.sync(self.coach, {'stats': [shot('g1', self.coach.pk, sport='soccer', x=40, y=110, outcome='goal')]})
+        self.assertEqual(res['rejected'][0]['reason'], "Soccer doesn't have stats yet.")
+        self.assertEqual(Stat.objects.count(), 0)
+
+    def test_only_the_multisport_beta_sees_other_sports(self):
+        kid = self.add_player(self.coach)
+        field = {'clientId': 'field', 'playerId': kid, 'sport': 'soccer', 'name': 'Field', 'updatedAt': T}
+        res = self.sync(self.coach, {'practiceLocations': [field]})
+        self.assertEqual(res['rejected'][0]['reason'], 'sport must be one of basketball.')
+
+        self.coach.beta_features = ['multisport']
+        self.coach.save()
+        res = self.sync(self.coach, {
+            'practiceLocations': [field, {'clientId': 'gym', 'playerId': kid, 'name': 'Gym', 'updatedAt': T}],
+            'practiceSessions': [
+                {'clientId': 's1', 'locationClientId': 'field', 'shot': 'corner', 'made': 2, 'attempts': 5, 'date': T, 'updatedAt': T},
+            ],
+        })
+        self.assertEqual(res['rejected'], [])
+        self.assertEqual({l['sport'] for l in res['changes']['practiceLocations']}, {'soccer', 'basketball'})
+        self.assertEqual(res['changes']['practiceSessions'][0]['sport'], 'soccer')
+        field_id = next(l['id'] for l in res['changes']['practiceLocations'] if l['sport'] == 'soccer')
+
+        # The kid's parent doesn't have the beta: they only get basketball, and can't touch the soccer field.
+        parent = User.objects.create_user('parent@example.com', 'pw-12345678', is_parent=True)
+        Link.objects.create(manager=parent, member_id=kid, role=Link.Role.PARENT, updated_at=timezone.now(), version=next_version())
+        res = self.sync(parent)
+        self.assertEqual([l['name'] for l in res['changes']['practiceLocations']], ['Gym'])
+        self.assertEqual(res['changes']['practiceSessions'], [])
+        res = self.sync(parent, {'practiceLocations': [{'id': field_id, 'updatedAt': T + 1, 'deleted': True}]})
+        self.assertEqual(res['rejected'][0]['reason'], 'No record has that id.')
+        self.assertFalse(PracticeLocation.objects.get(pk=field_id).deleted)
 
     def test_needs_login(self):
         self.assertEqual(APIClient().post('/api/sync/', {}, format='json').status_code, 401)

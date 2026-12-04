@@ -33,7 +33,7 @@ Locally nothing changes: with no `DATABASE_URL` it uses SQLite, and with no `RES
 ## Apps
 
 - `accounts`: `User` (Player, Coach, Youth, or Parent), `Link` (a coach or parent who can see and record for another user), login, email verification, claiming accounts, login links, and parent invites.
-- `tracker`: shots, free throws, rebounds, practice locations, and practice sessions.
+- `tracker`: stats (shots, free throws, rebounds, and so on, for any sport), practice locations, and practice sessions. Each sport's stats are defined in [`tracker/sports.py`](tracker/sports.py).
 - `sync`: the change counter and `POST /api/sync/`.
 - `scheduling`: coaches' locations, schedules (weekly hours and holidays off), and events, and the holiday dates in `scheduling/holidays.py`.
 - `gallery`: friends, uploaded photos and videos, tags, and abuse reports.
@@ -47,7 +47,7 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/register/` | `firstName, lastName, roles, birthDate` (YYYY-MM-DD), `phone`, and optional `email` | Texts a login code to the phone; `POST /api/auth/code/verify/` with it finishes signing up. Refused for anyone 14 or under, whose parent or guardian signs up and adds them |
 | `POST /api/auth/login/` | `identifier` (email or phone), `password` | Returns `{token, user}` |
 | `POST /api/auth/logout/` | | Logs out all devices |
-| `GET /api/auth/me/` | | The logged-in user. Edit your own profile by syncing your `users` record, including an optional `username`: 3 to 30 letters, numbers, `_` or `-`, no spaces, kept lowercase and unique |
+| `GET /api/auth/me/` | | The logged-in user, with `betaFeatures` (like `multisport`): features only they see while being tried out, turned on in the admin. Login responses include it too. Edit your own profile by syncing your `users` record, including an optional `username`: 3 to 30 letters, numbers, `_` or `-`, no spaces, kept lowercase and unique |
 | `POST /api/auth/password/` | `currentPassword, newPassword` | Changes your password |
 | `POST /api/auth/account-type/` | `type`, and `password` for a youth with none | Switches between Player, Coach, and Parent. A Youth can switch at 14 once their email or phone is verified. Syncing can't change account types |
 | `POST /api/auth/verify-email/start/` | | Emails a new code |
@@ -61,6 +61,7 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/parent-invites/` | `youthId, via` (`email` or `phone`) | A youth's coach or parent invites the youth's parent. Once the youth has a parent or guardian, only their family can. Email is sent by the server; phone returns `{phone, message, url, expiresAt}` for the app to text |
 | `POST /api/auth/parent-invites/info/` | `token` | No login needed. Returns `{youth, invitedBy, email, phone, hasAccount}` so the app can offer sign up or log in |
 | `POST /api/auth/parent-invites/accept/` | `token` | Links the logged-in user to the youth as a parent |
+| `POST /api/auth/parent-invites/<id>/` | `answer` (`accept` or `decline`) | A parent answers an invite from their notifications. Accepting links them to the youth as a parent. Returns `{youth}` |
 | `GET /api/people/player/<username>/`, `GET /api/people/coach/<username>/` | | No login needed. What the website's `/player/<username>` and `/coach/<username>` pages show. A youth's last name is only an initial. A coach's page lists upcoming events and, for a logged-in parent, their children and whether this coach coaches them |
 | `POST /api/coach-requests/` | `coachId, youthId` | A parent asks a coach to coach their youth player. The coach gets a notification |
 | `POST`/`DELETE /api/coach-requests/<id>/` | `answer` (`accept` or `deny`) | The coach answers; accepting links them to the youth as a coach, and the parent gets a notification. `DELETE`: the parent takes it back |
@@ -96,7 +97,7 @@ To get the child onto their own device, the parent makes a login link and shares
 
 ## Parent invites
 
-When a coach or parent sets a Youth's `parentEmail`, the server emails that address an invite to link their account to the Youth. The email asks them to sign up, or to connect their account if they already have one. There's no texting service, so for `parentPhone` the app calls `parent-invites/` with `via: "phone"` and texts the returned `message` from the user's own phone. Only the Youth's coaches and parents set these fields; the Youth's own edits leave them unchanged. Once the Youth has a parent or guardian, only family can invite them or change the Youth's profile (by syncing, or their photo); a coach's changes are rejected.
+When a coach or parent sets a Youth's `parentEmail`, the server emails that address an invite to link their account to the Youth. The email asks them to sign up, or to connect their account if they already have one. For `parentPhone` the app calls `parent-invites/` with `via: "phone"` and texts the returned `message` from the user's own phone. If the parent email or phone is already the confirmed email or phone of someone's account, they also get a `parent_invite` notification (its `parentInvite` is `{id, status, youth, invitedBy}`, with `status` `pending`, `accepted`, `declined`, or `expired`) and can answer it with `parent-invites/<id>/`; a new parent phone makes an invite for this right away. Only the Youth's coaches and parents set these fields; the Youth's own edits leave them unchanged. Once the Youth has a parent or guardian, only family can invite them or change the Youth's profile (by syncing, or their photo); a coach's changes are rejected.
 
 The invite link opens `/invite/<token>/`, a page whose button opens the app at `APP_INVITE_URL?token=<token>` (default `everygamehq://invite`). The app calls `parent-invites/info/` to show who invited them, has the parent sign up or log in, then calls `parent-invites/accept/`, which links them to the Youth with the role `parent`. A parent linked this way can see and record for the Youth and make login links for them.
 
@@ -110,8 +111,10 @@ The link opens `/login/<token>/`, a page whose button opens the app at `APP_LOGI
 
 Every record has a numeric id the server assigns, an `updatedAt` time, and a `deleted` flag. The phone sends what changed since its last sync along with the `cursor` from that sync. The server saves what the user may change (if two phones edited the same record, the newer edit wins), then returns everything the user can see that changed after the cursor, plus a new cursor.
 
-Shots, free throws, rebounds, practice locations, and practice sessions can be recorded offline. Until one syncs it has no id, so the phone sends it with a `clientId`: a key it makes up, unique among the records that user made. The server saves the `clientId` with the record and sends it back alongside the new id, so the phone can match them up. Sending the same `clientId` again updates the record instead of adding another, so a sync that failed partway can just be sent again. A practice session made offline names its location by `locationClientId` until the location has an id.
+Stats, practice locations, practice sessions, and drill sessions can be recorded offline. Until one syncs it has no id, so the phone sends it with a `clientId`: a key it makes up, unique among the records that user made. The server saves the `clientId` with the record and sends it back alongside the new id, so the phone can match them up. Sending the same `clientId` again updates the record instead of adding another, so a sync that failed partway can just be sent again. A practice session made offline names its location by `locationClientId` until the location has an id.
 
 Accounts and links can't be made by syncing: they need a connection. Syncing can delete a link, and a parent or guardian can change their link's `relationship` (`parent`, `legal_guardian`, `grandparent`, `older_sibling`, `aunt_uncle`, or `other_family`). Several accounts can be logged in on one phone (say, two kids), and each syncs with its own token.
+
+A stat is `{sport, kind, x, y, outcome, detail}` plus `playerId` and `date`. [`tracker/sports.py`](tracker/sports.py) lists each sport's kinds: whether they have a place on the field (`x`, `y` in that sport's units; basketball is 50 × 94 feet), and their outcomes. Basketball has `shot` (`made`, `madeFoul`, `missed`, `missedFoul`), `free_throw` (`made`, `missed`), and `rebound` (`offensive`, `defensive`, or none). Soccer (multi-sport beta only) has no stats yet, only practice. A drill session is `{drill, sets, date}` for a player (`playerId`, or you if left off): how many sets of one drill they did. The drills, and what a set of each is, are listed in the app's `frontend/src/drills.ts`. Stats, practice locations, and practice sessions have a `sport`, basketball if it's left off; a session's is its location's. Only accounts with the `multisport` beta feature can record other sports or get them back; everyone else only ever sees basketball.
 
 A user can see and record for themselves and for anyone they manage through a `Link`. Links are made when a coach or parent adds a Youth, or when a parent accepts an invite. See [`sync/views.py`](sync/views.py) for the details.

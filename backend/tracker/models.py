@@ -5,17 +5,7 @@ from django.db.models import Q
 
 from sync.models import PhoneRecord
 
-
-class Result(models.TextChoices):
-    MADE = 'made', 'Made'
-    MADE_FOUL = 'madeFoul', 'Made with foul'
-    MISSED = 'missed', 'Missed'
-    MISSED_FOUL = 'missedFoul', 'Missed with foul'
-
-
-class ReboundKind(models.TextChoices):
-    OFFENSIVE = 'offensive', 'Offensive'
-    DEFENSIVE = 'defensive', 'Defensive'
+from .sports import BASKETBALL
 
 
 def unique_client_id(made_by):
@@ -25,33 +15,28 @@ def unique_client_id(made_by):
     )
 
 
-class PlayerRecord(PhoneRecord):
+class Stat(PhoneRecord):
+    """Something a player did in a game, like a shot, a free throw, or a rebound. What each sport records is in
+    sports.py."""
+
     player = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
     # A coach or parent may record for someone else.
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name='+'
     )
     date = models.DateTimeField()
+    sport = models.CharField(max_length=20, default=BASKETBALL)
+    kind = models.CharField(max_length=20)
+    # Where on the field it happened, in the sport's field units, for kinds that have a place.
+    x = models.FloatField(null=True, blank=True)
+    y = models.FloatField(null=True, blank=True)
+    # How it went, from the kind's outcomes. Blank when the kind has none, or it wasn't recorded.
+    outcome = models.CharField(max_length=20, blank=True)
+    # Anything else a sport records about it.
+    detail = models.JSONField(default=dict, blank=True)
 
     class Meta:
-        abstract = True
         constraints = [unique_client_id('recorded_by')]
-
-
-class Shot(PlayerRecord):
-    # x: 0..50 ft (left to right), y: 0..94 ft (near baseline up)
-    x = models.FloatField()
-    y = models.FloatField()
-    result = models.CharField(max_length=10, choices=Result.choices)
-
-
-class FreeThrow(PlayerRecord):
-    made = models.BooleanField()
-
-
-class Rebound(PlayerRecord):
-    # Rebounds saved before the split have no kind.
-    kind = models.CharField(max_length=10, choices=ReboundKind.choices, null=True, blank=True)
 
 
 class PracticeLocation(PhoneRecord):
@@ -59,6 +44,7 @@ class PracticeLocation(PhoneRecord):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
     # Whose practice place it is.
     player = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    sport = models.CharField(max_length=20, default=BASKETBALL)
     name = models.CharField(max_length=100)
     # [{"id": ..., "name": ...}], with ids made on the phone; sessions refer to them by these ids.
     custom_shots = models.JSONField(default=list)
@@ -76,10 +62,29 @@ class PracticeSession(PhoneRecord):
     # Who took the shots. Always the location's player.
     player = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
     location = models.ForeignKey(PracticeLocation, on_delete=models.CASCADE, related_name='sessions')
+    # Always the location's sport.
+    sport = models.CharField(max_length=20, default=BASKETBALL)
     # A practice spot key from the app, or the id of one of the location's custom shots.
     shot = models.CharField(max_length=64)
     made = models.PositiveIntegerField()
     attempts = models.PositiveIntegerField()
+    date = models.DateTimeField()
+
+    class Meta:
+        constraints = [unique_client_id('owner')]
+
+
+class DrillSession(PhoneRecord):
+    """Sets of one drill, like ball handling, that a player did on one day. The drills, and what a set of each is,
+    are listed in the app (frontend/src/drills.ts)."""
+
+    # Who recorded it: the player, or their coach or parent.
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    player = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    sport = models.CharField(max_length=20, default=BASKETBALL)
+    # A drill id from the app.
+    drill = models.CharField(max_length=64)
+    sets = models.PositiveIntegerField()
     date = models.DateTimeField()
 
     class Meta:

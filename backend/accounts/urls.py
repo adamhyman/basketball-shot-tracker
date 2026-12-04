@@ -19,4 +19,5 @@ urlpatterns = [
     path('parent-invites/', views.parent_invite_create),
     path('parent-invites/info/', views.parent_invite_info),
     path('parent-invites/accept/', views.parent_invite_accept),
+    path('parent-invites/<int:invite_id>/', views.parent_invite_answer),
 ]

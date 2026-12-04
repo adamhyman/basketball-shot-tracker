@@ -11,8 +11,9 @@ from gallery.models import Friendship
 from sync.models import next_version
 
 # Who they are, and how they're connected: the coach coaches the youth, the parent is the youth's parent, and the
-# player and the parent are friends. Grandparent is the youth's grandparent, managing them like a parent. Parent2 is only Youth2's parent, with no coach or friends. Each is named after
-# their username, with the last name Test.
+# player and the parent are friends. Grandparent is the youth's grandparent, managing them like a parent. Parent2 is only Youth2's parent, with no coach or friends. CoachMS is a
+# coach with the multi-sport beta, and no players yet. Each is named after their username, with the last name Test.
+# Their email is the key, lowercased, at the test domain.
 ACCOUNTS = [
     {'key': 'coach', 'first_name': 'Coach', 'last_name': 'Test', 'username': 'coach', 'is_coach': True},
     {'key': 'parent', 'first_name': 'Parent', 'last_name': 'Test', 'username': 'parent', 'is_parent': True},
@@ -24,6 +25,8 @@ ACCOUNTS = [
     {'key': 'parent2', 'first_name': 'Parent2', 'last_name': 'Test', 'username': 'parent2', 'is_parent': True},
     {'key': 'youth2', 'first_name': 'Youth2', 'last_name': 'Test', 'username': 'youth2', 'type': User.Type.YOUTH,
      'birth_date': date(2016, 9, 20)},
+    {'key': 'CoachMS', 'first_name': 'CoachMS', 'last_name': 'Test', 'username': 'coachms', 'is_coach': True,
+     'beta_features': [User.BetaFeature.MULTISPORT]},
 ]
 LINKS = [
     ('parent', 'kid', Link.Role.PARENT, Link.Relationship.PARENT),
@@ -32,6 +35,11 @@ LINKS = [
     ('parent2', 'youth2', Link.Role.PARENT, Link.Relationship.PARENT),
 ]
 FRIENDS = [('player', 'parent')]
+
+
+def email_of(spec):
+    # Lowercase, as login looks emails up.
+    return f'{spec["key"].lower()}@{TEST_EMAIL_DOMAIN}'
 
 
 class Command(BaseCommand):
@@ -59,17 +67,19 @@ class Command(BaseCommand):
                 if not pair.exists():
                     Friendship.objects.create(from_user=a, to_user=b, status='accepted', answered_at=timezone.now())
         for spec in ACCOUNTS:
-            self.stdout.write(f'  {spec["first_name"]} {spec["last_name"]}: {spec["key"]}@{TEST_EMAIL_DOMAIN}')
+            self.stdout.write(f'  {spec["first_name"]} {spec["last_name"]}: {email_of(spec)}')
         self.stdout.write(f'Test accounts are ready. Log in with any of these and the code {TEST_LOGIN_CODE}.')
 
     def account(self, spec):
         fields = {k: v for k, v in spec.items() if k != 'key'}
-        email = f'{spec["key"]}@{TEST_EMAIL_DOMAIN}'
+        email = email_of(spec)
         taken = User.objects.filter(username=fields['username']).exclude(email=email).exists()
         user = User.objects.filter(email=email).first()
         if user is not None:
-            # Accounts made by an earlier version of this command get the current names.
+            # Accounts made by an earlier version of this command get the current names and beta features.
             names = {'first_name': fields['first_name'], 'last_name': fields['last_name']}
+            if 'beta_features' in fields:
+                names['beta_features'] = fields['beta_features']
             if not taken:
                 names['username'] = fields['username']
             if any(getattr(user, k) != v for k, v in names.items()):

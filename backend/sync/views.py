@@ -2,14 +2,15 @@
 
 The phone sends the changes it made since its last sync, plus the cursor from that sync:
 
-    {"cursor": 41, "changes": {"shots": [{"clientId": "a1", "playerId": 7, "updatedAt": ..., ...}], ...}}
+    {"cursor": 41, "changes": {"stats": [{"clientId": "a1", "playerId": 7, "updatedAt": ..., ...}], ...}}
 
 Ids are whole numbers the server assigns. A record the phone made, maybe while offline, doesn't have one
 yet, so the phone sends it with a clientId instead: text of up to 64 characters that's unique among the
 records that user made. Sending a clientId again updates that record instead of adding another, so a sync
 that failed partway can simply be sent again. Records that have synced are sent with their id.
 
-Phones can make shots, free throws, rebounds, practice locations, and practice sessions. They can't make
+Phones can make stats (shots, free throws, rebounds, and so on), practice locations, practice sessions, and drill
+sessions. They can't make
 users or links: accounts are made online (signing up, or POST /api/auth/youth/), and the server makes
 links. Syncing can edit users, change how a parent or guardian is related to a player, and delete links.
 
@@ -17,16 +18,24 @@ A practice session names its location by locationId, or by locationClientId when
 location and hasn't learned its id yet. Practice locations and sessions belong to a player (playerId, or the
 user if left off), and the player's coaches and parents can record them too. A session's player is its location's.
 
+A drill session is how many sets of one drill (an id from the app's list) a player did, for the player in playerId
+or the user if left off.
+
+Stats and practice belong to a sport (tracker/sports.py), which says what stats it has. Only people with the
+multi-sport beta see anything but basketball: everyone else can only record basketball, and never gets other sports'
+records.
+
 The server saves what the user is allowed to change, then answers with everything the user can see that
 changed after the cursor (including the user's own changes, as saved, with their ids and clientIds), and a
 new cursor:
 
-    {"cursor": 57, "changes": {...}, "rejected": [{"type": "shots", "id": null, "clientId": "a1", "reason": ...}]}
+    {"cursor": 57, "changes": {...}, "rejected": [{"type": "stats", "id": null, "clientId": "a1", "reason": ...}]}
 
 Times are milliseconds since 1970, as in the app. To delete a record, send {"id", "updatedAt", "deleted": true}.
 With cursor 0 the answer is everything, without deleted records.
 """
 
+import json
 import math
 from datetime import UTC, datetime
 
@@ -36,12 +45,17 @@ from django.db.models import Q
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from accounts.invites import email_invite
+from accounts.invites import invite_new_parent
 from accounts.models import Link, User, family_decides
 from accounts.profiles import apply_profile, parse_id
-from tracker.models import FreeThrow, PracticeLocation, PracticeSession, Rebound, ReboundKind, Result, Shot
+from tracker.models import DrillSession, PracticeLocation, PracticeSession, Stat
+from tracker.sports import BASKETBALL, SPORTS
 
 from .models import current_version, next_version
+
+
+# More sets of one drill than anyone does in a day, so typos are caught.
+MAX_SETS = 1000
 
 
 class Reject(Exception):
@@ -108,6 +122,8 @@ class Context:
         self.players = {user.pk} | set(
             Link.objects.filter(manager=user, deleted=False).values_list('member_id', flat=True)
         )
+        # The sports this user sees. Others are left out of what they get, and they can't record them.
+        self.sports = set(SPORTS) if user.has_beta(User.BetaFeature.MULTISPORT) else {BASKETBALL}
         # Stamped on every record saved in this sync. Taken before any record is saved, outside the
         # per-record savepoints, so a rejected record can't roll the counter back.
         self.version = None
@@ -119,6 +135,8 @@ class Entity:
     model = None
     # The field naming the user who made a record, which scopes its clientId. None if phones can't make them.
     made_by = None
+    # Whether records have a sport, so only people who see that sport get them.
+    has_sport = False
 
     def visible(self, ctx):
         """Records this user can see."""
@@ -141,18 +159,33 @@ class Entity:
         """Everything about these players, for when they become visible to the user."""
         return self.model.objects.none()
 
+    def in_sports(self, records, ctx):
+        """Leaves out records in sports this user doesn't see."""
+        return records.filter(sport__in=ctx.sports) if self.has_sport else records
+
+    def sport_of(self, rec, ctx, obj):
+        """The record's sport: the one sent, or if it's left off, the one it has, or basketball for a new record."""
+        if 'sport' not in rec:
+            return obj.sport if obj is not None else BASKETBALL
+        return choice(rec, 'sport', sorted(ctx.sports))
+
     def find(self, rec, ctx):
         """The saved record this one is about: by id, or by clientId among the user's records.
         None for a new record."""
+        records = self.in_sports(self.model.objects.all(), ctx)
         if rec.get('id') is not None:
             pk = parse_id(rec['id'])
-            saved = self.model.objects.filter(pk=pk).first() if pk else None
+            saved = records.filter(pk=pk).first() if pk else None
             if saved is None:
                 raise Reject('No record has that id.')
             return saved
         if self.made_by is None:
             raise Reject('Send the id of a saved record. These can\'t be made by syncing.')
-        return self.model.objects.filter(**{self.made_by: ctx.user, 'client_id': client_id_of(rec)}).first()
+        client_id = client_id_of(rec)
+        saved = self.model.objects.filter(**{self.made_by: ctx.user, 'client_id': client_id}).first()
+        if saved is not None and not records.filter(pk=saved.pk).exists():
+            raise Reject('Conflicts with another record.')
+        return saved
 
     def apply(self, rec, ctx):
         """Saves one record. Returns the record's id if the server already had a newer edit, else None."""
@@ -217,7 +250,7 @@ class Users(Entity):
         except IntegrityError:
             raise Reject('That email or phone number belongs to another account.')
         if invite_parent and ctx.request is not None:
-            email_invite(ctx.request, obj, ctx.user)
+            invite_new_parent(ctx.request, obj, ctx.user, invite_parent)
         return None
 
     def changed(self, ctx, cursor, new_cursor):
@@ -257,11 +290,13 @@ class Links(Entity):
         return obj.to_json()
 
 
-class PlayerRecords(Entity):
+class Stats(Entity):
+    model = Stat
     made_by = 'recorded_by'
+    has_sport = True
 
     def visible(self, ctx):
-        return self.model.objects.filter(player_id__in=ctx.players)
+        return Stat.objects.filter(player_id__in=ctx.players)
 
     def can_change(self, obj, ctx):
         return obj.player_id in ctx.players
@@ -270,67 +305,50 @@ class PlayerRecords(Entity):
         player_id = rec.get('playerId')
         if parse_id(player_id) is None or player_id not in ctx.players:
             raise Reject('You can\'t record for that player.')
-        return {'player_id': player_id, 'date': to_time(rec.get('date'), 'date')} | self.own_fields(rec)
-
-    def own_fields(self, rec):
-        return {}
+        sport_key = self.sport_of(rec, ctx, obj)
+        sport = SPORTS[sport_key]
+        if not sport['kinds']:
+            raise Reject(f"{sport['name']} doesn't have stats yet.")
+        kind = choice(rec, 'kind', list(sport['kinds']))
+        spec = sport['kinds'][kind]
+        x = y = None
+        if spec['position']:
+            width, length = sport['field']
+            x, y = number(rec, 'x', 0, width), number(rec, 'y', 0, length)
+        outcomes = spec['outcomes']
+        outcome = choice(rec, 'outcome', outcomes, required=bool(outcomes) and spec.get('outcome_required', True))
+        detail = rec.get('detail', {})
+        if not isinstance(detail, dict) or len(json.dumps(detail)) > 1000:
+            raise Reject('detail must be an object of at most 1000 characters.')
+        return {
+            'player_id': player_id, 'date': to_time(rec.get('date'), 'date'), 'sport': sport_key,
+            'kind': kind, 'x': x, 'y': y, 'outcome': outcome or '', 'detail': detail,
+        }
 
     def for_players(self, ids):
-        return self.model.objects.filter(player_id__in=ids, deleted=False)
+        return Stat.objects.filter(player_id__in=ids, deleted=False)
 
     def to_json(self, obj):
         return {
             'id': obj.id,
             'clientId': obj.client_id,
             'playerId': obj.player_id,
+            'sport': obj.sport,
+            'kind': obj.kind,
+            'x': obj.x,
+            'y': obj.y,
+            'outcome': obj.outcome or None,
+            'detail': obj.detail,
             'date': to_ms(obj.date),
             'updatedAt': to_ms(obj.updated_at),
             'deleted': obj.deleted,
-        } | self.own_json(obj)
-
-    def own_json(self, obj):
-        return {}
-
-
-class Shots(PlayerRecords):
-    model = Shot
-
-    def own_fields(self, rec):
-        return {
-            'x': number(rec, 'x', 0, 50),
-            'y': number(rec, 'y', 0, 94),
-            'result': choice(rec, 'result', Result.values),
         }
-
-    def own_json(self, obj):
-        return {'x': obj.x, 'y': obj.y, 'result': obj.result}
-
-
-class FreeThrows(PlayerRecords):
-    model = FreeThrow
-
-    def own_fields(self, rec):
-        if not isinstance(rec.get('made'), bool):
-            raise Reject('made must be true or false.')
-        return {'made': rec['made']}
-
-    def own_json(self, obj):
-        return {'made': obj.made}
-
-
-class Rebounds(PlayerRecords):
-    model = Rebound
-
-    def own_fields(self, rec):
-        return {'kind': choice(rec, 'kind', ReboundKind.values, required=False)}
-
-    def own_json(self, obj):
-        return {'kind': obj.kind} if obj.kind else {}
 
 
 class PracticeLocations(Entity):
     model = PracticeLocation
     made_by = 'owner'
+    has_sport = True
 
     def visible(self, ctx):
         return PracticeLocation.objects.filter(player_id__in=ctx.players)
@@ -353,6 +371,7 @@ class PracticeLocations(Entity):
             raise Reject('customShots must be a list of {id, name}.')
         return {
             'player_id': player_id,
+            'sport': self.sport_of(rec, ctx, obj),
             'name': text(rec, 'name', 100),
             'custom_shots': [{'id': c['id'][:64], 'name': c['name'][:100]} for c in custom_shots],
         }
@@ -362,6 +381,7 @@ class PracticeLocations(Entity):
             'id': obj.id,
             'clientId': obj.client_id,
             'playerId': obj.player_id,
+            'sport': obj.sport,
             'name': obj.name,
             'customShots': obj.custom_shots,
             'updatedAt': to_ms(obj.updated_at),
@@ -372,6 +392,7 @@ class PracticeLocations(Entity):
 class PracticeSessions(Entity):
     model = PracticeSession
     made_by = 'owner'
+    has_sport = True
 
     def visible(self, ctx):
         return PracticeSession.objects.filter(player_id__in=ctx.players)
@@ -383,7 +404,7 @@ class PracticeSessions(Entity):
         return PracticeSession.objects.filter(player_id__in=ids, deleted=False)
 
     def fields(self, rec, ctx, obj):
-        locations = PracticeLocation.objects.filter(player_id__in=ctx.players)
+        locations = PracticeLocation.objects.filter(player_id__in=ctx.players, sport__in=ctx.sports)
         if rec.get('locationId') is not None:
             location = locations.filter(pk=parse_id(rec['locationId']) or 0).first()
         else:
@@ -396,6 +417,7 @@ class PracticeSessions(Entity):
         return {
             'location': location,
             'player_id': location.player_id,
+            'sport': location.sport,
             'shot': text(rec, 'shot', 64),
             'made': made,
             'attempts': attempts,
@@ -408,9 +430,53 @@ class PracticeSessions(Entity):
             'clientId': obj.client_id,
             'playerId': obj.player_id,
             'locationId': obj.location_id,
+            'sport': obj.sport,
             'shot': obj.shot,
             'made': obj.made,
             'attempts': obj.attempts,
+            'date': to_ms(obj.date),
+            'updatedAt': to_ms(obj.updated_at),
+            'deleted': obj.deleted,
+        }
+
+
+class DrillSessions(Entity):
+    model = DrillSession
+    made_by = 'owner'
+    has_sport = True
+
+    def visible(self, ctx):
+        return DrillSession.objects.filter(player_id__in=ctx.players)
+
+    def can_change(self, obj, ctx):
+        return obj.player_id in ctx.players
+
+    def for_players(self, ids):
+        return DrillSession.objects.filter(player_id__in=ids, deleted=False)
+
+    def fields(self, rec, ctx, obj):
+        player_id = rec.get('playerId', obj.player_id if obj else ctx.user.pk)
+        if parse_id(player_id) is None or player_id not in ctx.players:
+            raise Reject('You can\'t record for that player.')
+        sets = count(rec, 'sets')
+        if not 0 < sets <= MAX_SETS:
+            raise Reject(f'sets must be from 1 to {MAX_SETS}.')
+        return {
+            'player_id': player_id,
+            'sport': self.sport_of(rec, ctx, obj),
+            'drill': text(rec, 'drill', 64),
+            'sets': sets,
+            'date': to_time(rec.get('date'), 'date'),
+        }
+
+    def to_json(self, obj):
+        return {
+            'id': obj.id,
+            'clientId': obj.client_id,
+            'playerId': obj.player_id,
+            'sport': obj.sport,
+            'drill': obj.drill,
+            'sets': obj.sets,
             'date': to_ms(obj.date),
             'updatedAt': to_ms(obj.updated_at),
             'deleted': obj.deleted,
@@ -423,9 +489,8 @@ ENTITIES = {
     'links': Links(),
     'practiceLocations': PracticeLocations(),
     'practiceSessions': PracticeSessions(),
-    'shots': Shots(),
-    'freeThrows': FreeThrows(),
-    'rebounds': Rebounds(),
+    'stats': Stats(),
+    'drillSessions': DrillSessions(),
 }
 
 
@@ -483,6 +548,7 @@ def sync(request):
                 records = records | entity.visible(ctx).filter(pk__in=stale[key])
             if new_players:
                 records = records | entity.for_players(new_players)
+            records = entity.in_sports(records, ctx)
             result[key] = [entity.to_json(obj) for obj in records.distinct().order_by('pk')]
         # The coaches and parents following this user: names only. Also sent as managers, for phone apps from
         # before it was renamed.

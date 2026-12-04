@@ -229,7 +229,7 @@ class SeedTestUsersTests(TestCase):
         from django.core.management import call_command
         call_command('seed_test_users', stdout=io.StringIO())
         call_command('seed_test_users', stdout=io.StringIO())  # running again adds nothing
-        self.assertEqual(User.objects.filter(email__endswith='@everygamehq.test').count(), 7)
+        self.assertEqual(User.objects.filter(email__endswith='@everygamehq.test').count(), 8)
         youth2 = Link.objects.get(manager__email='parent2@everygamehq.test')
         self.assertEqual((youth2.member.first_name, youth2.role, youth2.relationship), ('Youth2', 'parent', 'parent'))
         kid = User.objects.get(email='kid@everygamehq.test')
@@ -241,6 +241,9 @@ class SeedTestUsersTests(TestCase):
         client = APIClient()
         res = client.post('/api/auth/code/verify/', {'identifier': 'parent@everygamehq.test', 'code': '000000'}, format='json')
         self.assertEqual((res.status_code, res.data['user']['firstName'], res.data['user']['lastName']), (200, 'Parent', 'Test'))
+        # The multi-sport coach logs in with the email in lowercase, and has the beta.
+        res = client.post('/api/auth/code/verify/', {'identifier': 'CoachMS@everygamehq.test', 'code': '000000'}, format='json')
+        self.assertEqual((res.status_code, res.data['user']['betaFeatures']), (200, ['multisport']))
         # The youth logs in too, and stays managed by their parent.
         res = client.post('/api/auth/code/verify/', {'identifier': 'kid@everygamehq.test', 'code': '000000'}, format='json')
         self.assertEqual(res.status_code, 200)
@@ -310,6 +313,18 @@ class AdminTests(TestCase):
         self.assertEqual(self.client.get('/admin/accounts/user/').status_code, 200)
         self.assertEqual(self.client.get('/admin/accounts/user/add/').status_code, 200)
         self.assertEqual(self.client.get(f'/admin/accounts/user/{admin.pk}/change/').status_code, 200)
+
+
+class BetaFeatureTests(TestCase):
+    def test_only_the_account_owner_sees_their_beta_features(self):
+        coach = User.objects.create_user('coach@example.com', PASSWORD, is_coach=True, beta_features=['multisport'])
+        self.assertTrue(coach.has_beta('multisport'))
+        self.assertEqual(client_for(coach).get('/api/auth/me/').data['betaFeatures'], ['multisport'])
+        self.assertNotIn('betaFeatures', coach.to_json())
+
+        player = User.objects.create_user('player@example.com', PASSWORD, is_player=True)
+        self.assertFalse(player.has_beta('multisport'))
+        self.assertEqual(client_for(player).get('/api/auth/me/').data['betaFeatures'], [])
 
 
 # A time in milliseconds, as the app sends them: a day from now, so edits are newer than what the server made.
@@ -694,6 +709,72 @@ class YouthAndParentInviteTests(TestCase):
         self.assertEqual(User.objects.get(pk=kid).email, 'kid3@example.com')
         res = client_for(parent).put(f'/api/auth/photo/?userId={kid}', {'photo': photo}, format='json')
         self.assertEqual(res.status_code, 200)
+
+    def notes(self, user):
+        return client_for(user).get('/api/notifications/').data
+
+    def answer(self, user, invite_id, answer):
+        return client_for(user).post(f'/api/auth/parent-invites/{invite_id}/', {'answer': answer}, format='json')
+
+    def test_parent_with_an_account_is_notified_by_email(self):
+        mom = User.objects.create_user('mom@example.com', PASSWORD, email_verified=True)
+        kid = self.add_youth(parentEmail='mom@example.com')
+        self.assertEqual(len(mail.outbox), 1)
+        res = self.notes(mom)
+        self.assertEqual(res['unread'], 1)
+        note = res['notifications'][0]
+        self.assertEqual((note['kind'], note['parentInvite']['status']), ('parent_invite', 'pending'))
+        self.assertEqual(note['parentInvite']['invitedBy']['id'], self.coach.id)
+
+        # Still unread after the page is seen, until it's answered.
+        client_for(mom).post('/api/notifications/read/')
+        self.assertEqual(self.notes(mom)['unread'], 1)
+        self.assertEqual(self.answer(mom, note['parentInvite']['id'], 'accept').status_code, 200)
+        self.assertTrue(Link.objects.filter(manager=mom, member_id=kid, role=Link.Role.PARENT).exists())
+        mom.refresh_from_db()
+        self.assertTrue(mom.is_parent)
+        res = self.notes(mom)
+        self.assertEqual((res['unread'], res['notifications'][0]['parentInvite']['status']), (0, 'accepted'))
+        self.assertEqual(self.answer(mom, note['parentInvite']['id'], 'accept').status_code, 404)
+
+    def test_parent_with_an_account_is_notified_by_phone(self):
+        dad = User.objects.create_user('dad@example.com', PASSWORD, phone='+15552223333', phone_verified=True)
+        kid = self.add_youth(parentPhone='555-222-3333')
+        self.assertEqual(len(mail.outbox), 0)
+        note = self.notes(dad)['notifications'][0]
+        # The coach can still text an invite right away; it replaces the one in the notification.
+        res = client_for(self.coach).post('/api/auth/parent-invites/', {'youthId': kid, 'via': 'phone'}, format='json')
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(self.answer(dad, note['parentInvite']['id'], 'accept').status_code, 404)
+        notes = self.notes(dad)['notifications']
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(self.answer(dad, notes[0]['parentInvite']['id'], 'decline').status_code, 200)
+        self.assertFalse(Link.objects.filter(manager=dad).exists())
+        self.assertEqual(self.notes(dad)['notifications'][0]['parentInvite']['status'], 'declined')
+        self.assertEqual(ParentInvite.objects.count(), 0)
+
+    def test_only_confirmed_addresses_of_other_people_are_notified(self):
+        User.objects.create_user('mom@example.com', PASSWORD)
+        self.add_youth(parentEmail='mom@example.com')
+        self.coach.email_verified = True
+        self.coach.save()
+        self.add_youth(parentEmail='coach@example.com')
+        self.assertEqual(Notification.objects.filter(kind='parent_invite').count(), 0)
+
+    def test_accepting_the_link_answers_the_notification(self):
+        mom = User.objects.create_user('mom@example.com', PASSWORD, email_verified=True)
+        self.add_youth(parentEmail='mom@example.com')
+        self.assertEqual(self.accept(mom, self.invite_token()).status_code, 200)
+        res = self.notes(mom)
+        self.assertEqual((res['unread'], res['notifications'][0]['parentInvite']['status']), (0, 'accepted'))
+
+    def test_someone_else_cant_answer_the_invite(self):
+        User.objects.create_user('mom@example.com', PASSWORD, email_verified=True)
+        self.add_youth(parentEmail='mom@example.com')
+        invite = ParentInvite.objects.get()
+        stranger = User.objects.create_user('s@example.com', PASSWORD)
+        self.assertEqual(self.answer(stranger, invite.id, 'accept').status_code, 404)
+        self.assertFalse(Link.objects.filter(manager=stranger).exists())
 
     def test_expired_or_wrong_invite_fails(self):
         self.add_youth(parentEmail='mom@example.com')

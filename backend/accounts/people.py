@@ -263,6 +263,7 @@ def waiting_for_answer():
         | Q(kind=kind.FRIEND_REQUEST, friendship__status='pending', friendship__from_approved=True)
         | Q(kind=kind.MEDIA_TAG, media_tag__status='pending')
         | Q(kind=kind.GUARDIAN_REQUEST, guardian_request__status=GuardianRequest.Status.PENDING)
+        | Q(kind=kind.PARENT_INVITE, answer='', parent_invite__expires_at__gt=timezone.now())
     )
 
 
@@ -275,6 +276,7 @@ def notifications(request):
         'friendship__from_user', 'friendship__to_user',
         'media_tag__person', 'media_tag__tagged_by', 'media_tag__media__uploaded_by',
         'guardian_request__player', 'guardian_request__parent',
+        'youth', 'invited_by', 'parent_invite__youth',
     )
     return Response({
         'notifications': [n.to_json() for n in mine[:100]],

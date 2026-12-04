@@ -1,9 +1,10 @@
 """Invites for a youth's parent to link their own account to the youth.
 
 When a coach or parent enters a youth's parent email, the server emails the parent an invite.
-There's no texting service, so for a parent phone the app asks for an invite link and sends it
-from the coach's or parent's own phone. Either way, the parent opens the link, signs up or logs in,
-and accepts, which links their account to the youth as a parent.
+For a parent phone the app asks for an invite link and sends it from the coach's or parent's own phone.
+Either way, the parent opens the link, signs up or logs in, and accepts, which links their account to
+the youth as a parent. If the parent already has an account with that email or phone, they also get a
+notification and can accept from their Notifications page.
 """
 
 import secrets
@@ -17,27 +18,53 @@ from sync.models import next_version
 
 from .login_links import hash_token
 from .mail import send
-from .models import Link, ParentInvite, SentEmail, User
+from .models import Link, Notification, ParentInvite, SentEmail, User
 
 LIFETIME = timedelta(days=30)
 RESEND_WAIT = timedelta(seconds=60)
 
 
 def create_invite(youth, invited_by, email=None, phone=None):
-    """A new invite to this address, replacing earlier ones to it so only the latest works.
-    Returns (token, expires_at), or None if one went to this address less than a minute ago."""
+    """A new invite to this address, replacing earlier ones to it so only the latest works, and a notification
+    for the parent if they already have an account. Returns (token, expires_at), or None if an email invite went
+    to this address less than a minute ago. Phone invites are texted from the inviter's own phone, so they can
+    be made again right away."""
     now = timezone.now()
     earlier = ParentInvite.objects.filter(youth=youth, email=email, phone=phone)
-    if earlier.filter(created_at__gt=now - RESEND_WAIT).exists():
+    if email and earlier.filter(created_at__gt=now - RESEND_WAIT).exists():
         return None
     earlier.delete()
     token = secrets.token_urlsafe(32)
     expires_at = now + LIFETIME
-    ParentInvite.objects.create(
+    invite = ParentInvite.objects.create(
         youth=youth, invited_by=invited_by, email=email, phone=phone,
         token_hash=hash_token(token), expires_at=expires_at,
     )
+    notify(invite)
     return token, expires_at
+
+
+def account_for(email=None, phone=None):
+    """The adult account that has confirmed this email or phone, or None."""
+    users = User.objects.filter(is_active=True).exclude(type=User.Type.YOUTH)
+    if email:
+        return users.filter(email=email, email_verified=True).first()
+    return users.filter(phone=phone, phone_verified=True).first()
+
+
+def notify(invite):
+    """Tells the parent about the invite on their Notifications page, if the address is their account's and
+    they aren't already the youth's parent. Replaces any earlier invite notification about this youth."""
+    parent = account_for(email=invite.email, phone=invite.phone)
+    if parent is None or parent.pk in (invite.youth_id, invite.invited_by_id):
+        return
+    if Link.objects.filter(manager=parent, member=invite.youth, role=Link.Role.PARENT, deleted=False).exists():
+        return
+    kind = Notification.Kind.PARENT_INVITE
+    Notification.objects.filter(user=parent, kind=kind, youth=invite.youth, answer='').delete()
+    Notification.objects.create(
+        user=parent, kind=kind, parent_invite=invite, youth=invite.youth, invited_by=invite.invited_by
+    )
 
 
 def invite_url(request, token):
@@ -78,28 +105,40 @@ def email_invite(request, youth, invited_by):
     return True
 
 
+def invite_new_parent(request, youth, invited_by, new):
+    """Invites the parent at the addresses apply_profile says are new. The server emails a new parent email.
+    A new parent phone only gets an invite now if it's someone's account, so they're notified; otherwise the
+    app texts one when asked."""
+    if 'email' in new:
+        email_invite(request, youth, invited_by)
+    if 'phone' in new and account_for(phone=youth.parent_phone):
+        create_invite(youth, invited_by, phone=youth.parent_phone)
+
+
 def find_invite(token):
     """The invite this token belongs to, or None if it's wrong, expired, or the youth's parent
     address has changed since it was sent."""
     if not isinstance(token, str) or not 0 < len(token) <= 100:
         return None
-    invite = (
-        ParentInvite.objects.select_related('youth', 'invited_by')
-        .filter(token_hash=hash_token(token.strip()), expires_at__gt=timezone.now())
-        .first()
-    )
-    if invite is None:
-        return None
+    invite = ParentInvite.objects.select_related('youth', 'invited_by').filter(token_hash=hash_token(token.strip())).first()
+    return invite if still_good(invite) else None
+
+
+def still_good(invite):
+    """Whether the invite can still be accepted: it hasn't expired, and the youth still lists the address it went to."""
+    if invite is None or invite.expires_at <= timezone.now():
+        return False
     youth = invite.youth
     sent_to_current = invite.email == youth.parent_email if invite.email else invite.phone == youth.parent_phone
-    if not sent_to_current or youth.type != User.Type.YOUTH or not youth.is_active:
-        return None
-    return invite
+    return sent_to_current and youth.type == User.Type.YOUTH and youth.is_active
 
 
 def accept(invite, user):
     """Links the user to the invite's youth as a parent. The invite works once."""
     youth = invite.youth
+    Notification.objects.filter(user=user, kind=Notification.Kind.PARENT_INVITE, youth=youth, answer='').update(
+        answer=Notification.Answer.ACCEPTED, read=True
+    )
     invite.delete()
     if not user.is_parent:
         user.is_parent = True

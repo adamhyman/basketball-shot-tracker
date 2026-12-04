@@ -1,3 +1,4 @@
+from django import forms
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
@@ -12,6 +13,11 @@ class UserAddForm(UserCreationForm):
 
 
 class UserEditForm(UserChangeForm):
+    beta_features = forms.MultipleChoiceField(
+        choices=User.BetaFeature.choices, widget=forms.CheckboxSelectMultiple, required=False,
+        help_text='Features this person sees while they are being tried out. Everyone else sees the app without them.',
+    )
+
     class Meta:
         model = User
         fields = '__all__'
@@ -31,6 +37,7 @@ class UserAdmin(BaseUserAdmin):
         ('Roles (adults only)', {'fields': ['is_player', 'is_coach', 'is_parent']}),
         ('Contact', {'fields': ['email', 'email_verified', 'phone', 'phone_verified']}),
         ('Parent (youth only)', {'fields': ['parent_email', 'parent_phone']}),
+        ('Beta', {'fields': ['beta_features']}),
         ('Permissions', {'fields': ['is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions']}),
         ('History', {'fields': ['created_by', 'date_joined', 'last_login', 'updated_at', 'version']}),
     ]
