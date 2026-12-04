@@ -1,19 +1,20 @@
 // Practice on the website. Shooting: pick a player and a place, tap a spot on the court, then tap Make or Miss for
-// each shot. Coaches and parents record for their youth players; players record for themselves. Analytics shows the
-// results over time, as in the app's Practice Charts. Drills, Conditioning, and Workouts are still to come.
+// each shot. Drills and Conditioning: pick a drill, see how it's done, and record how many sets. Coaches and parents
+// record for their youth players; players record for themselves. Analytics shows shooting results over time, as in the
+// app's Practice Charts. Workouts are still to come.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 
 import { DEFAULT_COLORS } from '../court/colors';
 import { type Rotation } from '../court/geometry';
 import { PracticeCourt } from '../court/PracticeCourt';
-import { CalendarPicker } from '../components/CalendarPicker';
 import { formatDate, startOfDay } from '../dates';
 import { PRACTICE_SHOTS, practiceLine } from '../practice';
 import { PracticeChartsScreen } from '../screens/PracticeChartsScreen';
 import { useTheme } from '../theme';
 import { api, ApiError, fullName, hasRole, type ApiPracticeSession, type ApiUser, type SyncData } from './api';
-import { Button, Card, Choice, confirm, Field, Message } from './ui';
+import { DrillsPractice } from './DrillsPractice';
+import { Button, Card, Choice, confirm, DayField, Field, Message, timeOnDay } from './ui';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
@@ -32,8 +33,6 @@ const TABS: { key: Tab; label: string }[] = [
 
 // What the tabs that aren't built yet will hold.
 const COMING_SOON: Partial<Record<Tab, string>> = {
-  drills: 'Ball handling, finishing, footwork, passing, and defense, recorded as reps, time, or makes and attempts.',
-  conditioning: 'Sprints, suicides, line drills, jump rope, and vertical jump, recorded as time, reps, or distance.',
   workouts: 'Saved lists of shooting, drills, and conditioning to do together, which coaches can give to their players.',
 };
 
@@ -54,7 +53,7 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
   const [newLocation, setNewLocation] = useState<string | null>(null);
   const [newShot, setNewShot] = useState<string | null>(null);
   // Results typed in all at once, like the app's Add results; null when the form is closed.
-  const [entry, setEntry] = useState<{ day: number; made: string; attempts: string; picking: boolean } | null>(null);
+  const [entry, setEntry] = useState<{ day: number; made: string; attempts: string } | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -82,7 +81,10 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
   }, [data, user]);
 
   const player = players.find((p) => p.id === playerId) ?? players[0];
-  const locations = (data?.practiceLocations ?? []).filter((l) => l.playerId === player?.id).sort((a, b) => a.name.localeCompare(b.name));
+  // Basketball only, until practice has a sport picker.
+  const locations = (data?.practiceLocations ?? [])
+    .filter((l) => l.playerId === player?.id && l.sport === 'basketball')
+    .sort((a, b) => a.name.localeCompare(b.name));
   const location = locations.find((l) => l.id === locationId) ?? locations[0];
   const here = (data?.practiceSessions ?? []).filter((s) => s.locationId === location?.id);
   const shotOptions = [...PRACTICE_SHOTS, ...(location?.customShots ?? [])];
@@ -102,7 +104,7 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
   const chartSessions = useMemo(
     () =>
       (data?.practiceSessions ?? [])
-        .filter((s) => s.playerId === player?.id)
+        .filter((s) => s.playerId === player?.id && s.sport === 'basketball')
         .map((s) => ({ id: String(s.id), locationId: String(s.locationId), shot: s.shot, made: s.made, attempts: s.attempts, date: s.date })),
     [data, player?.id],
   );
@@ -173,8 +175,7 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
   const saveEntry = async () => {
     if (!entry || !canSaveEntry || !location || !current) return;
     const now = Date.now();
-    // Today keeps the current time; an earlier day is saved at noon.
-    const date = entry.day === startOfDay(now) ? now : entry.day + 12 * 60 * 60 * 1000;
+    const date = timeOnDay(entry.day);
     const saved = await save(
       {
         practiceSessions: [
@@ -239,6 +240,16 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
             <Card title={`${TABS.find((x) => x.key === tab)!.label}: coming soon`}>
               <Text style={body}>{COMING_SOON[tab]}</Text>
             </Card>
+          ) : tab === 'drills' || tab === 'conditioning' ? (
+            <DrillsPractice
+              key={`${player.id}-${tab}`}
+              tab={tab}
+              player={player}
+              you={player.id === user.id}
+              sessions={(data.drillSessions ?? []).filter((s) => s.playerId === player.id && s.sport === 'basketball')}
+              save={save}
+              busy={busy}
+            />
           ) : tab === 'analytics' ? (
             <View style={{ height: 900 }}>
               <PracticeChartsScreen
@@ -335,43 +346,18 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
                           kind="secondary"
                           onPress={() => {
                             setNote(null);
-                            setEntry({ day: startOfDay(Date.now()), made: '', attempts: '', picking: false });
+                            setEntry({ day: startOfDay(Date.now()), made: '', attempts: '' });
                           }}
                         />
                       </View>
                     ) : (
                       <View style={{ borderTopWidth: 1, borderTopColor: t.grid, paddingTop: 12, marginBottom: 8 }}>
-                        <Text style={label}>Date</Text>
-                        <Pressable
-                          onPress={() => setEntry({ ...entry, picking: !entry.picking })}
-                          accessibilityRole="button"
-                          accessibilityState={{ expanded: entry.picking }}
-                          style={{
-                            flexDirection: 'row',
-                            justifyContent: 'space-between',
-                            borderWidth: 1,
-                            borderColor: t.border,
-                            borderRadius: 8,
-                            padding: 10,
-                            backgroundColor: t.background,
-                            maxWidth: 320,
-                          }}
-                        >
-                          <Text style={{ color: t.text, fontSize: 16 }}>
-                            {entry.day === startOfDay(Date.now()) ? `Today, ${formatDate(entry.day)}` : formatDate(entry.day)}
-                          </Text>
-                          <Text style={{ color: t.muted }}>{entry.picking ? '▴' : '▾'}</Text>
-                        </Pressable>
-                        {entry.picking && (
-                          <View style={{ maxWidth: 320 }}>
-                            <CalendarPicker value={entry.day} onChange={(day) => setEntry({ ...entry, day, picking: false })} />
-                          </View>
-                        )}
+                        <DayField day={entry.day} onChange={(day) => setEntry({ ...entry, day })} />
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 8, marginTop: 12 }}>
                           <Field
                             label="Made"
                             value={entry.made}
-                            onChangeText={(made) => setEntry({ ...entry, made, picking: false })}
+                            onChangeText={(made) => setEntry({ ...entry, made })}
                             keyboardType="number-pad"
                             placeholder="0"
                             autoFocus
@@ -379,7 +365,7 @@ export function PracticeScreen({ user }: { user: ApiUser }) {
                           <Field
                             label="Attempts"
                             value={entry.attempts}
-                            onChangeText={(attempts) => setEntry({ ...entry, attempts, picking: false })}
+                            onChangeText={(attempts) => setEntry({ ...entry, attempts })}
                             keyboardType="number-pad"
                             placeholder="0"
                             onSubmitEditing={saveEntry}

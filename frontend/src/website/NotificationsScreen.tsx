@@ -1,5 +1,5 @@
 // Your notifications: things to answer, like a parent asking you to coach their child, a player asking you to be
-// their parent or guardian, a friend request, or a tag in a photo, and news about what you asked. A youth's parent gets and answers the youth's.
+// their parent or guardian, an invite to follow a youth you were listed as the parent of, a friend request, or a tag in a photo, and news about what you asked. A youth's parent gets and answers the youth's.
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 
@@ -144,6 +144,29 @@ function Item({
         <Bold>{fullName(g.parent)}</Bold> {g.status === 'accepted' ? 'accepted' : 'turned down'} your request to be your
         parent or guardian.
       </Text>
+    );
+  }
+
+  const p = n.parentInvite;
+  if (p) {
+    const id = p.id;
+    return (
+      <>
+        <Text style={body}>
+          <Bold>{fullName(p.invitedBy)}</Bold> added <Bold>{fullName(p.youth)}</Bold> to {APP_NAME} and listed you as
+          their parent. Accept to see and manage {p.youth.firstName ? `${p.youth.firstName}'s` : 'their'} account.
+        </Text>
+        {p.status === 'pending' && id !== null
+          ? buttons('Accept', 'Decline', () => api.answerParentInvite(id, 'accept'), () => api.answerParentInvite(id, 'decline'))
+          : done(
+              p.status === 'accepted',
+              p.status === 'accepted'
+                ? `Accepted. ${p.youth.firstName} is on your Players page.`
+                : p.status === 'declined'
+                  ? 'Declined.'
+                  : 'This invite is no longer valid.',
+            )}
+      </>
     );
   }
 

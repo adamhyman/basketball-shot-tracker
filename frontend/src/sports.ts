@@ -1,0 +1,33 @@
+// Each sport's field and the stats recorded in it. The server has the same list in backend/tracker/sports.py; keep
+// them matching.
+//
+// A sport's field is [width, length] in its own units, with x across and y from the near end. Each kind of stat says
+// whether it has a place on the field, and its outcomes.
+
+export type Sport = 'basketball' | 'soccer';
+
+export type StatKind = { position: boolean; outcomes: string[]; outcomeRequired?: boolean };
+
+export const SPORTS: Record<Sport, { name: string; field: [number, number]; kinds: Record<string, StatKind> }> = {
+  basketball: {
+    name: 'Basketball',
+    // Feet: x from the left sideline, y from the near baseline.
+    field: [50, 94],
+    kinds: {
+      // A missed shot with a foul isn't charged as a field goal attempt.
+      shot: { position: true, outcomes: ['made', 'madeFoul', 'missed', 'missedFoul'] },
+      free_throw: { position: false, outcomes: ['made', 'missed'] },
+      // Rebounds saved before offensive and defensive were split have no outcome.
+      rebound: { position: false, outcomes: ['offensive', 'defensive'], outcomeRequired: false },
+    },
+  },
+  // Only people with the multi-sport beta see it, like any sport but basketball.
+  soccer: {
+    name: 'Soccer',
+    // Yards: x from the left touchline, y from the player's own goal line toward the goal they attack.
+    // Fields vary in size, especially for younger players; this is a full-size field.
+    field: [75, 120],
+    // No stats yet; only practice.
+    kinds: {},
+  },
+};

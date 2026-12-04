@@ -1,8 +1,10 @@
 // Small building blocks for the website's forms and cards.
-import { type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Linking, Platform, Pressable, Text, TextInput, View, type TextInputProps } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 
+import { CalendarPicker } from '../components/CalendarPicker';
+import { formatDate, startOfDay } from '../dates';
 import { useTheme } from '../theme';
 import { fullName, pagePath, pageRoleOf, ROLES, type ApiUser, type Role } from './api';
 
@@ -47,6 +49,52 @@ export function Field({ label, hint, ...input }: TextInputProps & { label: strin
     </View>
   );
 }
+
+// A day, picked from a calendar that opens below it. day is the start of the day, in milliseconds.
+export function DayField({ day, onChange }: { day: number; onChange: (day: number) => void }) {
+  const { t } = useTheme();
+  const [picking, setPicking] = useState(false);
+  return (
+    <View>
+      <Text style={{ color: t.mutedStrong, fontWeight: '600', marginBottom: 6 }}>Date</Text>
+      <Pressable
+        onPress={() => setPicking(!picking)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: picking }}
+        style={{
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          borderWidth: 1,
+          borderColor: t.border,
+          borderRadius: 8,
+          padding: 10,
+          backgroundColor: t.background,
+          maxWidth: 320,
+        }}
+      >
+        <Text style={{ color: t.text, fontSize: 16 }}>{day === startOfDay(Date.now()) ? `Today, ${formatDate(day)}` : formatDate(day)}</Text>
+        <Text style={{ color: t.muted }}>{picking ? '▴' : '▾'}</Text>
+      </Pressable>
+      {picking && (
+        <View style={{ maxWidth: 320 }}>
+          <CalendarPicker
+            value={day}
+            onChange={(picked) => {
+              onChange(picked);
+              setPicking(false);
+            }}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
+
+// When something done on this day happened: now for today, or noon on an earlier day.
+export const timeOnDay = (day: number) => {
+  const now = Date.now();
+  return day === startOfDay(now) ? now : day + 12 * 60 * 60 * 1000;
+};
 
 export function Button({
   label,

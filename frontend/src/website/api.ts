@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
-import { type ReboundKind, type ShotResult } from '../model';
+import { type Sport } from '../sports';
 
 // On a phone, localhost is the phone itself, so while developing use the computer Expo is serving from.
 const devHost = Platform.OS !== 'web' && __DEV__ ? Constants.expoConfig?.hostUri?.split(':')[0] : undefined;
@@ -48,7 +48,14 @@ export type ApiUser = {
   // Youth only, as YYYY-MM-DD.
   birthDate?: string | null;
   updatedAt?: number;
+  // Only on your own account: features you see while they're being tried out.
+  betaFeatures?: BetaFeature[];
 };
+
+// Matches the server's User.BetaFeature. They're turned on per account in the admin.
+export type BetaFeature = 'multisport';
+
+export const hasBeta = (user: ApiUser | null, feature: BetaFeature) => !!user?.betaFeatures?.includes(feature);
 
 // For a parent or guardian: how they're related to the youth. It only describes them; all can do the same things.
 export type Relationship = 'parent' | 'legal_guardian' | 'grandparent' | 'older_sibling' | 'aunt_uncle' | 'other_family';
@@ -90,14 +97,25 @@ export type ApiLink = {
   deleted: boolean;
 };
 
-type ApiRecord = { id: number; playerId: number; date: number };
+// Something a player did in a game. src/sports.ts says what each sport's kinds and outcomes are.
+export type ApiStat = {
+  id: number;
+  clientId: string | null;
+  playerId: number;
+  sport: Sport;
+  kind: string;
+  x: number | null;
+  y: number | null;
+  outcome: string | null;
+  detail: Record<string, unknown>;
+  date: number;
+};
 
 export type SyncData = {
   users: ApiUser[];
   links: ApiLink[];
-  shots: (ApiRecord & { x: number; y: number; result: ShotResult })[];
-  freeThrows: (ApiRecord & { made: boolean })[];
-  rebounds: (ApiRecord & { kind?: ReboundKind })[];
+  stats: ApiStat[];
+  drillSessions: ApiDrillSession[];
   practiceLocations: ApiPracticeLocation[];
   practiceSessions: ApiPracticeSession[];
   // The coaches and parents following you.
@@ -109,6 +127,7 @@ export type ApiPracticeLocation = {
   id: number;
   clientId: string | null;
   playerId: number;
+  sport: Sport;
   name: string;
   customShots: { id: string; name: string }[];
 };
@@ -118,9 +137,20 @@ export type ApiPracticeSession = {
   id: number;
   playerId: number;
   locationId: number;
+  sport: Sport;
   shot: string;
   made: number;
   attempts: number;
+  date: number;
+};
+
+// How many sets of one drill (an id from src/drills.ts) a player did.
+export type ApiDrillSession = {
+  id: number;
+  playerId: number;
+  sport: Sport;
+  drill: string;
+  sets: number;
   date: number;
 };
 
@@ -225,6 +255,7 @@ export const mediaUrl = (path: string) => API_URL + path;
 // friend request. friend_accepted: your (or your child's) request was accepted.
 // media_tag: someone tagged you (or your child) in a photo or video.
 // guardian_request: a player asks you to be their parent or guardian. guardian_request_answered: they answered you.
+// parent_invite: a coach or parent listed your email or phone as a youth's parent's.
 export type AppNotification = {
   id: number;
   kind:
@@ -235,13 +266,23 @@ export type AppNotification = {
     | 'friend_accepted'
     | 'media_tag'
     | 'guardian_request'
-    | 'guardian_request_answered';
+    | 'guardian_request_answered'
+    | 'parent_invite';
   read: boolean;
   createdAt: number;
   coachRequest: CoachRequest | null;
   friendship: Friendship | null;
   mediaTag: MediaTag | null;
   guardianRequest: GuardianRequest | null;
+  parentInvite: ParentInviteNotice | null;
+};
+
+// An invite to be a youth's parent, as shown on Notifications. id is null once it can't be answered.
+export type ParentInviteNotice = {
+  id: number | null;
+  status: 'pending' | 'accepted' | 'declined' | 'expired';
+  youth: ApiUser;
+  invitedBy: ApiUser;
 };
 
 // A friend, as listed on My account.
@@ -309,6 +350,7 @@ export const TEST_ACCOUNTS = __DEV__
       { identifier: 'player@everygamehq.test', label: 'Player' },
       { identifier: 'parent2@everygamehq.test', label: 'Parent2' },
       { identifier: 'youth2@everygamehq.test', label: 'Youth2' },
+      { identifier: 'coachms@everygamehq.test', label: 'CoachMS' },
     ]
   : [];
 
@@ -478,7 +520,7 @@ export const api = {
   // Everything this user can see. The website keeps nothing between visits, so it always asks from the start.
   load: () => call<SyncResponse>('/api/sync/', { cursor: 0, changes: {} }),
   // Saves changes and answers with everything this user can see, as saved.
-  save: (changes: Partial<Record<'users' | 'links' | 'practiceLocations' | 'practiceSessions', object[]>>) => call<SyncResponse>('/api/sync/', { cursor: 0, changes }),
+  save: (changes: Partial<Record<'users' | 'links' | 'practiceLocations' | 'practiceSessions' | 'drillSessions', object[]>>) => call<SyncResponse>('/api/sync/', { cursor: 0, changes }),
   // Accounts can only be made online, so a youth gets their id from the server right away.
   // role: whether you're their coach or parent, if you're both.
   // roles: whether you're their coach, family (parent), or both. relationship: how family is related to them.
@@ -488,6 +530,8 @@ export const api = {
     call<{ detail?: string; phone?: string; message?: string; url?: string }>('/api/auth/parent-invites/', { youthId, via }),
   inviteInfo: (inviteToken: string) => call<InviteInfo>('/api/auth/parent-invites/info/', { token: inviteToken }),
   acceptInvite: (inviteToken: string) => call<{ youth: ApiUser }>('/api/auth/parent-invites/accept/', { token: inviteToken }),
+  answerParentInvite: (id: number, answer: 'accept' | 'decline') =>
+    call<{ youth: ApiUser }>(`/api/auth/parent-invites/${id}/`, { answer }),
   coachSchedule: () => call<CoachSchedule>('/api/coach-schedule/'),
   saveCoachSchedule: (changes: Partial<CoachSchedule>) => call<CoachSchedule>('/api/coach-schedule/', changes, 'PUT'),
   coachScheduleCalendar: (start: string, days: number) =>

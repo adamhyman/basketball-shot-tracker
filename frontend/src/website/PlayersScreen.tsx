@@ -2,12 +2,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from 'react-native';
 
-import { type FreeThrow, type Player, type Rebound, type Shot } from '../model';
+import { type FreeThrow, type Player, type Rebound, type ReboundKind, type Shot, type ShotResult } from '../model';
 import { useTheme } from '../theme';
 import { type Rotation } from '../court/geometry';
 import { StatsScreen } from '../screens/StatsScreen';
 import { HeatMapScreen } from '../screens/HeatMapScreen';
-import { api, ApiError, fullName, hasRole, yourLinkText, type ApiLink, type ApiUser, type SyncData } from './api';
+import { api, ApiError, fullName, hasRole, yourLinkText, type ApiLink, type ApiStat, type ApiUser, type SyncData } from './api';
 import { ManageYouth, YouthForm } from './ManageYouth';
 import { Button, Card, Choice, Message } from './ui';
 
@@ -17,9 +17,20 @@ type Entry = { user: ApiUser; link: ApiLink | null; label: string };
 type Section = 'account' | 'stats' | 'heat';
 
 
-// The phone app's screens use text ids; the server's are numbers.
-const withTextIds = <T extends { id: number; playerId: number }>(records: T[]) =>
-  records.map((r) => ({ ...r, id: String(r.id), playerId: String(r.playerId) }));
+// Basketball stats in the shapes the phone app's screens use, with text ids since the server's are numbers.
+function basketballRecords(stats: ApiStat[]) {
+  const shots: Shot[] = [];
+  const freeThrows: FreeThrow[] = [];
+  const rebounds: Rebound[] = [];
+  for (const s of stats) {
+    if (s.sport !== 'basketball') continue;
+    const base = { id: String(s.id), playerId: String(s.playerId), date: s.date };
+    if (s.kind === 'shot') shots.push({ ...base, x: s.x ?? 0, y: s.y ?? 0, result: s.outcome as ShotResult });
+    else if (s.kind === 'free_throw') freeThrows.push({ ...base, made: s.outcome === 'made' });
+    else if (s.kind === 'rebound') rebounds.push({ ...base, kind: (s.outcome as ReboundKind | null) ?? undefined });
+  }
+  return { shots, freeThrows, rebounds };
+}
 
 export function PlayersScreen({ user }: { user: ApiUser }) {
   const { t } = useTheme();
@@ -59,24 +70,14 @@ export function PlayersScreen({ user }: { user: ApiUser }) {
     const list: Entry[] = mine
       .map((l) => ({ user: users.get(l.memberId)!, link: l, label: yourLinkText(l) }))
       .sort((a, b) => fullName(a.user).localeCompare(fullName(b.user)));
-    const hasOwnStats = [data.shots, data.freeThrows, data.rebounds].some((records) =>
-      records.some((r) => r.playerId === user.id),
-    );
+    const hasOwnStats = data.stats.some((s) => s.playerId === user.id);
     if (hasRole(user, 'player') || user.type === 'youth' || hasOwnStats) {
       list.unshift({ user: users.get(user.id) ?? user, link: null, label: 'You' });
     }
     return list;
   }, [data, user]);
 
-  const records = useMemo(
-    () =>
-      data && {
-        shots: withTextIds(data.shots) as Shot[],
-        freeThrows: withTextIds(data.freeThrows) as FreeThrow[],
-        rebounds: withTextIds(data.rebounds) as Rebound[],
-      },
-    [data],
-  );
+  const records = useMemo(() => data && basketballRecords(data.stats), [data]);
 
   const current = entries.find((e) => e.user.id === selected) ?? (wide ? entries[0] : undefined);
   const canAdd = hasRole(user, 'coach') || hasRole(user, 'parent');

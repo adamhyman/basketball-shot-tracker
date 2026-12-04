@@ -1,0 +1,954 @@
+// A drawing of a drill from above. Dashed blue arrows show where the ball goes, and solid green ones where the player
+// moves. A drill done around one player is drawn close up, with them facing the bottom of the picture; drills that
+// cover more of the floor show the basket at the top, or the whole court from above. Exercises like squats and jumps
+// are drawn from the side instead, as a stick figure facing right. Drawn in a 200 by 160 box.
+import { View } from 'react-native';
+import Svg, { Circle, Ellipse, G, Line, Path, Polygon, Rect, Text as SvgText } from 'react-native-svg';
+
+import { useTheme } from '../theme';
+
+const W = 200;
+const H = 160;
+const BALL = '#e8590c';
+const BALL_LINE = '#7a2e05';
+const CONE = '#fab005';
+// Close-ups of one player are scaled up from the middle so the player fills more of the box.
+const PLAYER_ZOOM = 1.3;
+const CLOSE_UPS = new Set([
+  'pound', 'crossover', 'between-legs', 'behind-back', 'figure-8', 'spider', 'two-ball',
+  'jab-step', 'rip-through', 'spin-move', 'stance',
+]);
+
+type Point = [number, number];
+
+export function DrillPicture({ drill, width }: { drill: string; width: number }) {
+  const { t } = useTheme();
+  const draw = DRAWINGS[drill];
+  const zoom = CLOSE_UPS.has(drill) ? PLAYER_ZOOM : 1;
+  return (
+    <View accessibilityRole="image" accessibilityLabel="Drawing of the drill" style={{ width, height: (width * H) / W }}>
+      <Svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`}>
+        <Rect x={1} y={1} width={W - 2} height={H - 2} rx={10} fill={t.background} stroke={t.grid} strokeWidth={2} />
+        <G transform={`translate(${W / 2} ${H / 2}) scale(${zoom}) translate(${-W / 2} ${-H / 2})`}>
+          {draw?.({ body: t.mutedStrong, shoulders: t.control, path: t.accent, move: t.series[2], floor: t.border, badgeText: t.surface })}
+        </G>
+      </Svg>
+    </View>
+  );
+}
+
+type Colors = { body: string; shoulders: string; path: string; move: string; floor: string; badgeText: string };
+
+// The player from above: shoulders, head, and feet.
+function Player({ c, feet = [[86, 94], [114, 94]], y = 72 }: { c: Colors; feet?: Point[]; y?: number }) {
+  return (
+    <G>
+      {feet.map(([x, fy]) => (
+        <Ellipse key={`${x},${fy}`} cx={x} cy={fy} rx={5} ry={8} fill={c.body} />
+      ))}
+      <Ellipse cx={100} cy={y} rx={28} ry={10} fill={c.shoulders} stroke={c.body} strokeWidth={2} />
+      <Circle cx={100} cy={y} r={9} fill={c.body} />
+    </G>
+  );
+}
+
+function Ball({ at: [x, y], faded, bounce }: { at: Point; faded?: boolean; bounce?: boolean }) {
+  return (
+    <G opacity={faded ? 0.35 : 1}>
+      {bounce && <Circle cx={x} cy={y} r={13} fill="none" stroke={BALL} strokeWidth={1.5} strokeDasharray="3 3" />}
+      {bounce && <Circle cx={x} cy={y} r={19} fill="none" stroke={BALL} strokeWidth={1} strokeDasharray="3 4" opacity={0.6} />}
+      <Circle cx={x} cy={y} r={7} fill={BALL} stroke={BALL_LINE} strokeWidth={1} />
+      <Line x1={x - 7} y1={y} x2={x + 7} y2={y} stroke={BALL_LINE} strokeWidth={0.8} />
+      <Line x1={x} y1={y - 7} x2={x} y2={y + 7} stroke={BALL_LINE} strokeWidth={0.8} />
+    </G>
+  );
+}
+
+// Something drawn around the default player instead, moved so the player's middle is at `at`, and scaled.
+function At({ at: [x, y], scale = 1, faded, children }: { at: Point; scale?: number; faded?: boolean; children: React.ReactNode }) {
+  return (
+    <G transform={`translate(${x} ${y}) scale(${scale}) translate(-100 -82)`} opacity={faded ? 0.45 : 1}>
+      {children}
+    </G>
+  );
+}
+
+// A path with arrowheads at the given tips. Each tip is [point, a point just before it].
+function Trail({ color, dashed, d, tips }: { color: string; dashed: boolean; d: string; tips: [Point, Point][] }) {
+  return (
+    <G>
+      <Path d={d} fill="none" stroke={color} strokeWidth={2} strokeDasharray={dashed ? '5 4' : undefined} />
+      {tips.map(([tip, from]) => (
+        <Polygon key={tip.join()} points={arrowhead(tip, from)} fill={color} />
+      ))}
+    </G>
+  );
+}
+
+// Where the ball goes.
+const BallPath = ({ c, d, tips }: { c: Colors; d: string; tips: [Point, Point][] }) => <Trail color={c.path} dashed d={d} tips={tips} />;
+
+// Where the player goes.
+const MovePath = ({ c, d, tips }: { c: Colors; d: string; tips: [Point, Point][] }) => <Trail color={c.move} dashed={false} d={d} tips={tips} />;
+
+// Both ends of a straight line get arrowheads: back and forth.
+const both = (a: Point, b: Point): [Point, Point][] => [
+  [b, a],
+  [a, b],
+];
+
+// A footprint, for showing where feet land.
+function Foot({ c, at: [x, y], faded }: { c: Colors; at: Point; faded?: boolean }) {
+  return <Ellipse cx={x} cy={y} rx={5} ry={8} fill={c.body} opacity={faded ? 0.35 : 1} />;
+}
+
+// The basket at the top of the picture, with the lane and the free throw line.
+function Hoop({ c }: { c: Colors }) {
+  return (
+    <G>
+      <Line x1={4} y1={8} x2={196} y2={8} stroke={c.floor} strokeWidth={2} />
+      <Path d="M76 8 L76 86 L124 86 L124 8" fill="none" stroke={c.floor} strokeWidth={2} />
+      <Path d="M76 86 A24 24 0 0 0 124 86" fill="none" stroke={c.floor} strokeWidth={2} />
+      <Line x1={88} y1={13} x2={112} y2={13} stroke={c.body} strokeWidth={3} />
+      <Circle cx={100} cy={21} r={6} fill="none" stroke={BALL} strokeWidth={2} />
+    </G>
+  );
+}
+
+// A wall across the top, for passing against.
+function Wall({ c }: { c: Colors }) {
+  return (
+    <G>
+      <Rect x={14} y={8} width={172} height={8} fill={c.floor} />
+      <Rect x={92} y={16} width={16} height={6} fill="none" stroke={c.path} strokeWidth={1.5} />
+    </G>
+  );
+}
+
+// The whole court from above, lying sideways: baselines at the left and right, sidelines at the top and bottom.
+// The near free throw line is at x 48, half court at 100, the far free throw line at 152.
+function FullCourt({ c }: { c: Colors }) {
+  return (
+    <G fill="none" stroke={c.floor} strokeWidth={2}>
+      <Rect x={12} y={24} width={176} height={112} />
+      <Line x1={100} y1={24} x2={100} y2={136} />
+      <Circle cx={100} cy={80} r={12} />
+      <Rect x={12} y={62} width={36} height={36} />
+      <Rect x={152} y={62} width={36} height={36} />
+      <Line x1={17} y1={73} x2={17} y2={87} stroke={c.body} strokeWidth={3} />
+      <Line x1={183} y1={73} x2={183} y2={87} stroke={c.body} strokeWidth={3} />
+      <Circle cx={22} cy={80} r={3} stroke={BALL} />
+      <Circle cx={178} cy={80} r={3} stroke={BALL} />
+    </G>
+  );
+}
+
+// A stick figure from the side or front: a head, a body from neck to hip, and arms and legs as lines through their
+// joints. Limbs on the far side are drawn lighter.
+function Body({
+  c,
+  head,
+  neck,
+  hip,
+  limbs,
+  far = [],
+  faded,
+}: {
+  c: Colors;
+  head: Point;
+  neck: Point;
+  hip: Point;
+  limbs: Point[][];
+  far?: Point[][];
+  faded?: boolean;
+}) {
+  const line = (points: Point[]) => 'M' + points.map((p) => p.join(' ')).join(' L');
+  return (
+    <G opacity={faded ? 0.4 : 1} fill="none" stroke={c.body} strokeWidth={5} strokeLinecap="round" strokeLinejoin="round">
+      {far.map((limb) => (
+        <Path key={limb.join()} d={line(limb)} opacity={0.45} />
+      ))}
+      <Path d={line([neck, hip])} />
+      {limbs.map((limb) => (
+        <Path key={limb.join()} d={line(limb)} />
+      ))}
+      <Circle cx={head[0]} cy={head[1]} r={8} fill={c.body} stroke="none" />
+    </G>
+  );
+}
+
+// The floor under a stick figure.
+const Floor = ({ c }: { c: Colors }) => <Line x1={14} y1={142} x2={186} y2={142} stroke={c.floor} strokeWidth={2} />;
+
+// A shadow on the floor, under someone in the air.
+const Shadow = ({ c, x }: { c: Colors; x: number }) => <Ellipse cx={x} cy={142} rx={18} ry={3} fill={c.floor} />;
+
+// A line on the floor.
+const FloorLine = ({ c, from: [x1, y1], to: [x2, y2] }: { c: Colors; from: Point; to: Point }) => (
+  <Line x1={x1} y1={y1} x2={x2} y2={y2} stroke={c.floor} strokeWidth={3} />
+);
+
+function arrowhead([x, y]: Point, [fx, fy]: Point) {
+  const angle = Math.atan2(y - fy, x - fx);
+  const back = (side: number) => [x - 9 * Math.cos(angle) - side * 4.5 * Math.sin(angle), y - 9 * Math.sin(angle) + side * 4.5 * Math.cos(angle)];
+  return [[x, y], back(1), back(-1)].map((p) => p.join(',')).join(' ');
+}
+
+function Badge({ c, at: [x, y], label }: { c: Colors; at: Point; label: string }) {
+  return (
+    <G>
+      <Circle cx={x} cy={y} r={label.length > 1 ? 9 : 7} fill={c.path} />
+      <SvgText x={x} y={y + 3.5} fontSize={10} fontWeight="700" fill={c.badgeText} textAnchor="middle">
+        {label}
+      </SvgText>
+    </G>
+  );
+}
+
+function Cone({ at: [x, y] }: { at: Point }) {
+  return <Polygon points={`${x},${y - 8} ${x - 7},${y + 6} ${x + 7},${y + 6}`} fill={CONE} stroke="#946200" strokeWidth={1} />;
+}
+
+const DRAWINGS: Record<string, (c: Colors) => React.ReactNode> = {
+  pound: (c) => (
+    <>
+      <Player c={c} />
+      <Ball at={[138, 108]} bounce />
+    </>
+  ),
+  crossover: (c) => (
+    <>
+      <Player c={c} />
+      <BallPath c={c} d="M132 112 Q100 140 70 114" tips={[[[70, 114], [100, 140]]]} />
+      <Ball at={[138, 108]} />
+      <Ball at={[62, 108]} faded />
+    </>
+  ),
+  'between-legs': (c) => (
+    <>
+      <Player c={c} feet={[[84, 106], [116, 84]]} />
+      <BallPath c={c} d="M134 112 Q100 94 68 82" tips={[[[68, 82], [100, 94]]]} />
+      <Ball at={[140, 114]} />
+      <Ball at={[60, 80]} faded />
+    </>
+  ),
+  'behind-back': (c) => (
+    <>
+      <Player c={c} />
+      <BallPath c={c} d="M132 84 Q100 28 68 84" tips={[[[68, 84], [100, 28]]]} />
+      <Ball at={[140, 90]} />
+      <Ball at={[60, 90]} faded />
+    </>
+  ),
+  'figure-8': (c) => (
+    <>
+      <Player c={c} feet={[[74, 100], [126, 100]]} y={56} />
+      <BallPath
+        c={c}
+        d="M100 100 C100 76 50 76 50 100 C50 124 100 124 100 100 C100 76 150 76 150 100 C150 124 100 124 100 100"
+        tips={[
+          [[50, 100], [50, 76]],
+          [[150, 100], [150, 76]],
+        ]}
+      />
+      <Ball at={[100, 118]} />
+    </>
+  ),
+  spider: (c) => (
+    <>
+      <Player c={c} feet={[[76, 94], [124, 94]]} y={60} />
+      <Ball at={[100, 102]} />
+      <Badge c={c} at={[89, 118]} label="1" />
+      <Badge c={c} at={[111, 118]} label="2" />
+      <Badge c={c} at={[89, 87]} label="3" />
+      <Badge c={c} at={[111, 87]} label="4" />
+    </>
+  ),
+  'two-ball': (c) => (
+    <>
+      <Player c={c} />
+      <Ball at={[140, 106]} bounce />
+      <Ball at={[60, 106]} bounce />
+    </>
+  ),
+  'cone-weave': (c) => (
+    <>
+      {[136, 108, 80, 52, 24].map((y) => (
+        <Cone key={y} at={[100, y]} />
+      ))}
+      <BallPath
+        c={c}
+        d="M100 156 C70 150 70 122 100 122 C130 122 130 94 100 94 C70 94 70 66 100 66 C130 66 130 38 100 38 C70 38 70 10 100 10"
+        tips={[[[100, 10], [70, 10]]]}
+      />
+      <Ball at={[118, 150]} />
+    </>
+  ),
+  // Finishing
+  mikan: (c) => (
+    <>
+      <Hoop c={c} />
+      <At at={[100, 58]} scale={0.6}>
+        <Player c={c} />
+      </At>
+      <BallPath c={c} d="M126 50 Q122 24 108 22" tips={[[[108, 22], [122, 24]]]} />
+      <BallPath c={c} d="M74 50 Q78 24 92 22" tips={[[[92, 22], [78, 24]]]} />
+      <Badge c={c} at={[134, 56]} label="1" />
+      <Badge c={c} at={[66, 56]} label="2" />
+    </>
+  ),
+  'reverse-mikan': (c) => (
+    <>
+      <Hoop c={c} />
+      <At at={[100, 58]} scale={0.6}>
+        <Player c={c} />
+      </At>
+      <BallPath c={c} d="M124 48 Q104 40 92 22" tips={[[[92, 22], [104, 40]]]} />
+      <BallPath c={c} d="M76 48 Q96 40 108 22" tips={[[[108, 22], [96, 40]]]} />
+      <Badge c={c} at={[134, 56]} label="1" />
+      <Badge c={c} at={[66, 56]} label="2" />
+    </>
+  ),
+  'power-layup': (c) => (
+    <>
+      <Hoop c={c} />
+      <MovePath c={c} d="M168 128 Q150 80 132 60" tips={[[[132, 60], [150, 80]]]} />
+      <Ball at={[172, 136]} />
+      <Foot c={c} at={[122, 50]} />
+      <Foot c={c} at={[136, 50]} />
+      <BallPath c={c} d="M124 38 L108 25" tips={[[[108, 25], [124, 38]]]} />
+    </>
+  ),
+  'euro-step': (c) => (
+    <>
+      <Hoop c={c} />
+      <Cone at={[132, 80]} />
+      <MovePath c={c} d="M172 146 L140 104 L160 70" tips={[[[160, 70], [140, 104]]]} />
+      <Badge c={c} at={[140, 104]} label="1" />
+      <Badge c={c} at={[162, 62]} label="2" />
+      <BallPath c={c} d="M152 54 Q130 30 108 23" tips={[[[108, 23], [130, 30]]]} />
+    </>
+  ),
+  floater: (c) => (
+    <>
+      <Hoop c={c} />
+      <Cone at={[100, 54]} />
+      <At at={[112, 112]} scale={0.6}>
+        <Player c={c} />
+      </At>
+      <MovePath c={c} d="M112 98 L112 82" tips={[[[112, 82], [112, 98]]]} />
+      <BallPath c={c} d="M114 76 Q140 40 106 23" tips={[[[106, 23], [140, 40]]]} />
+    </>
+  ),
+  'drop-step': (c) => (
+    <>
+      <Hoop c={c} />
+      <Cone at={[118, 48]} />
+      <At at={[140, 58]} scale={0.5}>
+        <Player c={c} />
+      </At>
+      <MovePath c={c} d="M152 64 Q166 36 136 32" tips={[[[136, 32], [166, 36]]]} />
+      <BallPath c={c} d="M128 30 L108 23" tips={[[[108, 23], [128, 30]]]} />
+    </>
+  ),
+
+  // Footwork
+  'jump-stop': (c) => (
+    <>
+      <Foot c={c} at={[106, 146]} faded />
+      <Foot c={c} at={[94, 128]} faded />
+      <Foot c={c} at={[106, 110]} faded />
+      <MovePath c={c} d="M100 150 L100 84" tips={[[[100, 84], [100, 150]]]} />
+      <Foot c={c} at={[86, 66]} />
+      <Foot c={c} at={[114, 66]} />
+      <Line x1={74} y1={52} x2={126} y2={52} stroke={c.move} strokeWidth={3} />
+    </>
+  ),
+  pivots: (c) => (
+    <>
+      <Circle cx={88} cy={92} r={12} fill="none" stroke={c.path} strokeWidth={2} />
+      <Foot c={c} at={[88, 92]} />
+      <Foot c={c} at={[132, 92]} />
+      <Foot c={c} at={[88, 48]} faded />
+      <Foot c={c} at={[88, 136]} faded />
+      <MovePath c={c} d="M132 82 A44 44 0 0 0 98 50" tips={[[[98, 50], [106, 52]]]} />
+      <MovePath c={c} d="M132 102 A44 44 0 0 1 98 134" tips={[[[98, 134], [106, 132]]]} />
+    </>
+  ),
+  'jab-step': (c) => (
+    <>
+      <Player c={c} />
+      <Ball at={[124, 84]} />
+      <MovePath c={c} d="M114 106 L124 128" tips={both([114, 106], [124, 128])} />
+    </>
+  ),
+  'rip-through': (c) => (
+    <>
+      <Player c={c} />
+      <Ball at={[132, 84]} faded />
+      <BallPath c={c} d="M126 92 Q100 124 74 92" tips={[[[74, 92], [100, 124]]]} />
+      <Ball at={[68, 84]} />
+      <MovePath c={c} d="M86 104 L72 132" tips={[[[72, 132], [86, 104]]]} />
+    </>
+  ),
+  'line-hops': (c) => (
+    <>
+      <FloorLine c={c} from={[100, 24]} to={[100, 140]} />
+      <Foot c={c} at={[70, 88]} faded />
+      <Foot c={c} at={[84, 88]} faded />
+      <Foot c={c} at={[116, 88]} />
+      <Foot c={c} at={[130, 88]} />
+      <MovePath c={c} d="M78 70 Q100 40 122 70" tips={[
+          [[122, 70], [100, 46]],
+          [[78, 70], [100, 46]],
+        ]}
+      />
+    </>
+  ),
+  'spin-move': (c) => (
+    <>
+      <Cone at={[100, 132]} />
+      <Player c={c} />
+      <Ball at={[134, 96]} />
+      <MovePath c={c} d="M100 122 A40 40 0 1 1 140 82" tips={[[[140, 82], [139, 75]]]} />
+    </>
+  ),
+
+  // Passing
+  'chest-pass': (c) => (
+    <>
+      <Wall c={c} />
+      <At at={[100, 124]} scale={0.7}>
+        <Player c={c} />
+      </At>
+      <BallPath c={c} d="M100 104 L100 26" tips={both([100, 104], [100, 26])} />
+    </>
+  ),
+  'bounce-pass': (c) => (
+    <>
+      <Wall c={c} />
+      <At at={[100, 124]} scale={0.7}>
+        <Player c={c} />
+      </At>
+      <BallPath c={c} d="M100 104 L100 54 L100 26" tips={[[[100, 26], [100, 54]]]} />
+      <Circle cx={100} cy={54} r={6} fill="none" stroke={BALL} strokeWidth={1.5} />
+    </>
+  ),
+  'overhead-pass': (c) => (
+    <>
+      <Wall c={c} />
+      <At at={[100, 124]} scale={0.7}>
+        <Player c={c} />
+      </At>
+      <Ball at={[100, 104]} />
+      <BallPath c={c} d="M106 96 Q140 60 104 26" tips={[[[104, 26], [140, 60]]]} />
+    </>
+  ),
+  'one-hand-push': (c) => (
+    <>
+      <Wall c={c} />
+      <At at={[100, 124]} scale={0.7}>
+        <Player c={c} />
+      </At>
+      <BallPath c={c} d="M124 108 L108 26" tips={[[[108, 26], [124, 108]]]} />
+      <BallPath c={c} d="M76 108 L92 26" tips={[[[92, 26], [76, 108]]]} />
+      <Badge c={c} at={[132, 116]} label="R" />
+      <Badge c={c} at={[68, 116]} label="L" />
+    </>
+  ),
+  'baseball-pass': (c) => (
+    <>
+      <At at={[40, 128]} scale={0.55}>
+        <Player c={c} />
+      </At>
+      <At at={[160, 34]} scale={0.55} faded>
+        <Player c={c} />
+      </At>
+      <BallPath c={c} d="M52 112 Q60 40 146 40" tips={[[[146, 40], [60, 40]]]} />
+    </>
+  ),
+  'moving-passes': (c) => (
+    <>
+      <At at={[56, 134]} scale={0.5}>
+        <Player c={c} />
+      </At>
+      <At at={[144, 134]} scale={0.5} faded>
+        <Player c={c} />
+      </At>
+      <MovePath c={c} d="M56 114 L56 16" tips={[[[56, 16], [56, 114]]]} />
+      <MovePath c={c} d="M144 114 L144 16" tips={[[[144, 16], [144, 114]]]} />
+      <BallPath
+        c={c}
+        d="M64 104 L136 82 L64 60 L136 38"
+        tips={[
+          [[136, 82], [64, 104]],
+          [[64, 60], [136, 82]],
+          [[136, 38], [64, 60]],
+        ]}
+      />
+    </>
+  ),
+
+  // Defense
+  stance: (c) => (
+    <>
+      <Player c={c} feet={[[74, 100], [126, 100]]} />
+      <Circle cx={62} cy={88} r={6} fill={c.body} />
+      <Circle cx={138} cy={88} r={6} fill={c.body} />
+      <Line x1={72} y1={74} x2={64} y2={84} stroke={c.body} strokeWidth={3} />
+      <Line x1={128} y1={74} x2={136} y2={84} stroke={c.body} strokeWidth={3} />
+    </>
+  ),
+  'lane-slides': (c) => (
+    <>
+      <FloorLine c={c} from={[52, 24]} to={[52, 140]} />
+      <FloorLine c={c} from={[148, 24]} to={[148, 140]} />
+      <At at={[100, 76]} scale={0.7}>
+        <Player c={c} />
+      </At>
+      <MovePath c={c} d="M58 118 L142 118" tips={both([58, 118], [142, 118])} />
+    </>
+  ),
+  closeout: (c) => (
+    <>
+      <Cone at={[100, 28]} />
+      <At at={[100, 132]} scale={0.55}>
+        <Player c={c} />
+      </At>
+      <MovePath c={c} d="M100 116 L100 74" tips={[[[100, 74], [100, 116]]]} />
+      <Foot c={c} at={[92, 64]} faded />
+      <Foot c={c} at={[108, 58]} faded />
+      <Foot c={c} at={[92, 52]} />
+      <Foot c={c} at={[108, 46]} />
+    </>
+  ),
+  zigzag: (c) => (
+    <>
+      {([[60, 126], [140, 98], [60, 70], [140, 42]] as Point[]).map((at) => (
+        <Cone key={at.join()} at={at} />
+      ))}
+      <MovePath c={c} d="M100 152 L66 132 L134 104 L66 76 L134 48 L100 22" tips={[[[100, 22], [134, 48]]]} />
+    </>
+  ),
+  mirror: (c) => (
+    <>
+      <At at={[100, 40]} scale={0.6} faded>
+        <Player c={c} />
+      </At>
+      <At at={[100, 116]} scale={0.6}>
+        <Player c={c} />
+      </At>
+      <MovePath c={c} d="M54 64 L146 64" tips={both([54, 64], [146, 64])} />
+      <MovePath c={c} d="M54 144 L146 144" tips={both([54, 144], [146, 144])} />
+    </>
+  ),
+  'box-out': (c) => (
+    <>
+      <Hoop c={c} />
+      <At at={[100, 124]} scale={0.6} faded>
+        <Player c={c} />
+      </At>
+      <At at={[100, 96]} scale={0.6}>
+        <Player c={c} />
+      </At>
+      <MovePath c={c} d="M128 86 Q138 108 120 114" tips={[[[120, 114], [138, 108]]]} />
+      <Ball at={[124, 36]} />
+    </>
+  ),
+  // Speed
+  'full-court-sprint': (c) => (
+    <>
+      <FullCourt c={c} />
+      <MovePath c={c} d="M14 116 L186 116" tips={[[[186, 116], [14, 116]]]} />
+    </>
+  ),
+  suicides: (c) => (
+    <>
+      <FullCourt c={c} />
+      <MovePath c={c} d="M14 36 L48 36" tips={both([14, 36], [48, 36])} />
+      <MovePath c={c} d="M14 56 L100 56" tips={both([14, 56], [100, 56])} />
+      <MovePath c={c} d="M14 100 L152 100" tips={both([14, 100], [152, 100])} />
+      <MovePath c={c} d="M14 127 L186 127" tips={both([14, 127], [186, 127])} />
+      <Badge c={c} at={[60, 36]} label="1" />
+      <Badge c={c} at={[112, 56]} label="2" />
+      <Badge c={c} at={[164, 100]} label="3" />
+      <Badge c={c} at={[176, 116]} label="4" />
+    </>
+  ),
+  seventeens: (c) => (
+    <>
+      <FullCourt c={c} />
+      <MovePath
+        c={c}
+        d="M40 132 L56 28 L72 132 L88 28 L104 132 L120 28 L136 132 L152 28"
+        tips={[[[152, 28], [136, 132]]]}
+      />
+      <Badge c={c} at={[170, 46]} label="17" />
+    </>
+  ),
+  'sprint-backpedal': (c) => (
+    <>
+      <FullCourt c={c} />
+      <MovePath c={c} d="M14 50 L100 50" tips={[[[100, 50], [14, 50]]]} />
+      <MovePath c={c} d="M100 112 L14 112" tips={[[[14, 112], [100, 112]]]} />
+      <Badge c={c} at={[58, 40]} label="1" />
+      <Badge c={c} at={[58, 122]} label="2" />
+    </>
+  ),
+  'pro-agility': (c) => (
+    <>
+      <FloorLine c={c} from={[40, 30]} to={[40, 130]} />
+      <FloorLine c={c} from={[100, 30]} to={[100, 130]} />
+      <FloorLine c={c} from={[160, 30]} to={[160, 130]} />
+      <MovePath c={c} d="M100 122 L156 106 L44 74 L100 44" tips={[[[100, 44], [44, 74]]]} />
+      <Badge c={c} at={[168, 112]} label="1" />
+      <Badge c={c} at={[30, 68]} label="2" />
+      <Badge c={c} at={[112, 38]} label="3" />
+    </>
+  ),
+  'dribble-sprint': (c) => (
+    <>
+      <FullCourt c={c} />
+      <Ball at={[28, 112]} />
+      <MovePath c={c} d="M38 112 L186 112" tips={[[[186, 112], [38, 112]]]} />
+      <BallPath c={c} d="M38 124 L62 118 L86 124 L110 118 L134 124 L158 118 L182 124" tips={[]} />
+    </>
+  ),
+
+  // Agility
+  'jump-rope': (c) => (
+    <>
+      <Line x1={14} y1={148} x2={186} y2={148} stroke={c.floor} strokeWidth={2} />
+      <Path d="M76 92 C56 160 144 160 124 92" fill="none" stroke={c.path} strokeWidth={2} />
+      <Body
+        c={c}
+        head={[100, 34]}
+        neck={[100, 44]}
+        hip={[100, 90]}
+        limbs={[
+          [[100, 90], [92, 112], [90, 134]],
+          [[100, 90], [108, 112], [110, 134]],
+          [[100, 46], [84, 70], [76, 92]],
+          [[100, 46], [116, 70], [124, 92]],
+        ]}
+      />
+    </>
+  ),
+  'agility-ladder': (c) => (
+    <>
+      <G stroke={c.floor} strokeWidth={2}>
+        <Line x1={70} y1={12} x2={70} y2={148} />
+        <Line x1={130} y1={12} x2={130} y2={148} />
+        {[12, 34, 56, 78, 100, 122, 144].map((y) => (
+          <Line key={y} x1={70} y1={y} x2={130} y2={y} />
+        ))}
+      </G>
+      <Foot c={c} at={[90, 133]} faded />
+      <Foot c={c} at={[110, 133]} faded />
+      <Foot c={c} at={[90, 111]} faded />
+      <Foot c={c} at={[110, 111]} faded />
+      <Foot c={c} at={[90, 89]} />
+      <Foot c={c} at={[110, 89]} />
+      <MovePath c={c} d="M152 140 L152 20" tips={[[[152, 20], [152, 140]]]} />
+    </>
+  ),
+  't-drill': (c) => (
+    <>
+      <Cone at={[100, 142]} />
+      <Cone at={[100, 54]} />
+      <Cone at={[44, 54]} />
+      <Cone at={[156, 54]} />
+      <MovePath c={c} d="M108 132 L108 66" tips={[[[108, 66], [108, 132]]]} />
+      <MovePath c={c} d="M52 34 L148 34" tips={both([52, 34], [148, 34])} />
+      <MovePath c={c} d="M92 66 L92 132" tips={[[[92, 132], [92, 66]]]} />
+      <Badge c={c} at={[120, 100]} label="1" />
+      <Badge c={c} at={[100, 22]} label="2" />
+      <Badge c={c} at={[80, 100]} label="3" />
+    </>
+  ),
+  'box-drill': (c) => (
+    <>
+      {([[56, 36], [144, 36], [144, 124], [56, 124]] as Point[]).map((at) => (
+        <Cone key={at.join()} at={at} />
+      ))}
+      <MovePath c={c} d="M64 116 L64 46 L136 46 L136 116 L74 116" tips={[[[74, 116], [136, 116]]]} />
+      <Badge c={c} at={[44, 80]} label="1" />
+      <Badge c={c} at={[100, 28]} label="2" />
+      <Badge c={c} at={[156, 80]} label="3" />
+      <Badge c={c} at={[100, 134]} label="4" />
+    </>
+  ),
+  carioca: (c) => (
+    <>
+      {([[30, 84], [48, 72], [66, 84], [84, 96]] as Point[]).map((at) => (
+        <Foot key={at.join()} c={c} at={at} faded />
+      ))}
+      {([[102, 84], [120, 72], [138, 84], [156, 96]] as Point[]).map((at) => (
+        <Foot key={at.join()} c={c} at={at} />
+      ))}
+      <MovePath c={c} d="M30 128 L174 128" tips={[[[174, 128], [30, 128]]]} />
+    </>
+  ),
+  'high-knees': (c) => (
+    <>
+      <Floor c={c} />
+      <Body
+        c={c}
+        head={[100, 34]}
+        neck={[100, 44]}
+        hip={[100, 88]}
+        limbs={[
+          [[100, 88], [98, 114], [98, 140]],
+          [[100, 88], [126, 84], [124, 110]],
+          [[100, 46], [112, 64], [122, 52]],
+        ]}
+        far={[[[100, 46], [90, 66], [84, 84]]]}
+      />
+      <MovePath c={c} d="M140 24 L176 24" tips={[[[176, 24], [140, 24]]]} />
+    </>
+  ),
+
+  // Jumping
+  'vertical-jump': (c) => (
+    <>
+      <Floor c={c} />
+      <Shadow c={c} x={100} />
+      <Body
+        c={c}
+        head={[100, 40]}
+        neck={[100, 50]}
+        hip={[100, 86]}
+        limbs={[
+          [[100, 86], [104, 104], [100, 124]],
+          [[100, 50], [106, 30], [108, 12]],
+        ]}
+        far={[
+          [[100, 86], [96, 104], [94, 122]],
+          [[100, 50], [96, 30], [94, 12]],
+        ]}
+      />
+      <MovePath c={c} d="M140 128 L140 64" tips={[[[140, 64], [140, 128]]]} />
+    </>
+  ),
+  'tuck-jumps': (c) => (
+    <>
+      <Floor c={c} />
+      <Shadow c={c} x={104} />
+      <Body
+        c={c}
+        head={[98, 40]}
+        neck={[98, 50]}
+        hip={[96, 86]}
+        limbs={[
+          [[96, 86], [120, 68], [110, 94]],
+          [[98, 52], [114, 64], [124, 62]],
+        ]}
+        far={[[[96, 86], [122, 74], [114, 98]]]}
+      />
+      <MovePath c={c} d="M152 128 L152 72" tips={[[[152, 72], [152, 128]]]} />
+    </>
+  ),
+  'box-jumps': (c) => (
+    <>
+      <Floor c={c} />
+      <Rect x={120} y={100} width={56} height={42} fill={c.shoulders} stroke={c.body} strokeWidth={2} />
+      <Body
+        c={c}
+        faded
+        head={[54, 72]}
+        neck={[54, 80]}
+        hip={[44, 108]}
+        limbs={[
+          [[44, 108], [64, 114], [60, 140]],
+          [[54, 82], [36, 104]],
+        ]}
+      />
+      <MovePath c={c} d="M68 76 Q104 6 136 42" tips={[[[136, 42], [104, 6]]]} />
+      <Body
+        c={c}
+        head={[150, 40]}
+        neck={[148, 50]}
+        hip={[144, 78]}
+        limbs={[
+          [[144, 78], [160, 86], [154, 100]],
+          [[148, 52], [168, 62]],
+        ]}
+      />
+    </>
+  ),
+  'broad-jumps': (c) => (
+    <>
+      <Floor c={c} />
+      <Line x1={70} y1={134} x2={70} y2={146} stroke={c.path} strokeWidth={3} />
+      <Body
+        c={c}
+        faded
+        head={[52, 72]}
+        neck={[52, 80]}
+        hip={[42, 108]}
+        limbs={[
+          [[42, 108], [62, 114], [58, 140]],
+          [[52, 82], [34, 104]],
+        ]}
+      />
+      <MovePath c={c} d="M66 76 Q110 10 140 70" tips={[[[140, 70], [110, 10]]]} />
+      <Body
+        c={c}
+        head={[158, 78]}
+        neck={[156, 86]}
+        hip={[146, 112]}
+        limbs={[
+          [[146, 112], [166, 116], [162, 140]],
+          [[156, 88], [176, 98]],
+        ]}
+      />
+    </>
+  ),
+  'lateral-bounds': (c) => (
+    <>
+      <Foot c={c} at={[52, 100]} faded />
+      <Foot c={c} at={[148, 100]} />
+      <MovePath
+        c={c}
+        d="M60 88 Q100 40 140 88"
+        tips={[
+          [[140, 88], [100, 40]],
+          [[60, 88], [100, 40]],
+        ]}
+      />
+    </>
+  ),
+  'rim-touches': (c) => (
+    <>
+      <Floor c={c} />
+      <Line x1={164} y1={8} x2={164} y2={52} stroke={c.body} strokeWidth={4} />
+      <Line x1={164} y1={46} x2={142} y2={46} stroke={BALL} strokeWidth={3} />
+      <Path d="M144 46 L148 62 M152 46 L152 62 M160 46 L156 62" stroke={c.floor} strokeWidth={1.5} />
+      <Shadow c={c} x={112} />
+      <Body
+        c={c}
+        head={[112, 54]}
+        neck={[112, 64]}
+        hip={[112, 98]}
+        limbs={[
+          [[112, 98], [116, 116], [112, 134]],
+          [[112, 64], [124, 44], [136, 26]],
+        ]}
+        far={[
+          [[112, 98], [108, 116], [106, 132]],
+          [[112, 66], [106, 84], [104, 100]],
+        ]}
+      />
+      <MovePath c={c} d="M70 60 L70 120" tips={both([70, 60], [70, 120])} />
+    </>
+  ),
+
+  // Strength
+  squats: (c) => (
+    <>
+      <Floor c={c} />
+      <Body
+        c={c}
+        head={[104, 62]}
+        neck={[98, 72]}
+        hip={[80, 108]}
+        limbs={[
+          [[80, 108], [108, 106], [104, 140]],
+          [[98, 74], [132, 80]],
+        ]}
+        far={[
+          [[80, 108], [112, 102], [112, 140]],
+          [[98, 72], [134, 74]],
+        ]}
+      />
+      <MovePath c={c} d="M158 70 L158 124" tips={both([158, 70], [158, 124])} />
+    </>
+  ),
+  lunges: (c) => (
+    <>
+      <Floor c={c} />
+      <Body
+        c={c}
+        head={[100, 50]}
+        neck={[100, 60]}
+        hip={[100, 100]}
+        limbs={[
+          [[100, 100], [124, 110], [124, 140]],
+          [[100, 62], [112, 80], [104, 98]],
+        ]}
+        far={[[[100, 100], [86, 132], [64, 138]]]}
+      />
+      <MovePath c={c} d="M60 24 L140 24" tips={[[[140, 24], [60, 24]]]} />
+    </>
+  ),
+  'push-ups': (c) => (
+    <>
+      <Floor c={c} />
+      <Body
+        c={c}
+        head={[154, 98]}
+        neck={[144, 102]}
+        hip={[94, 120]}
+        limbs={[
+          [[94, 120], [66, 130], [38, 140]],
+          [[144, 104], [144, 140]],
+        ]}
+        far={[[[144, 102], [150, 140]]]}
+      />
+      <MovePath c={c} d="M176 92 L176 132" tips={both([176, 92], [176, 132])} />
+    </>
+  ),
+  plank: (c) => (
+    <>
+      <Floor c={c} />
+      <Body
+        c={c}
+        head={[152, 114]}
+        neck={[140, 118]}
+        hip={[90, 129]}
+        limbs={[
+          [[90, 129], [64, 134], [38, 140]],
+          [[140, 120], [140, 140], [160, 140]],
+        ]}
+        far={[[[140, 118], [146, 140], [166, 140]]]}
+      />
+    </>
+  ),
+  'wall-sit': (c) => (
+    <>
+      <Floor c={c} />
+      <Rect x={44} y={20} width={8} height={122} fill={c.floor} />
+      <Body
+        c={c}
+        head={[64, 56]}
+        neck={[62, 66]}
+        hip={[62, 104]}
+        limbs={[
+          [[62, 104], [98, 104], [98, 140]],
+          [[62, 68], [80, 78], [70, 84]],
+        ]}
+        far={[[[62, 104], [102, 102], [102, 140]]]}
+      />
+    </>
+  ),
+  'calf-raises': (c) => (
+    <>
+      <Floor c={c} />
+      <Body
+        c={c}
+        head={[100, 34]}
+        neck={[100, 44]}
+        hip={[100, 86]}
+        limbs={[
+          [[100, 86], [100, 112], [100, 130], [110, 140]],
+          [[100, 46], [104, 66], [106, 86]],
+        ]}
+        far={[
+          [[100, 86], [96, 112], [96, 130], [106, 140]],
+          [[100, 46], [96, 66], [96, 86]],
+        ]}
+      />
+      <MovePath c={c} d="M136 124 L136 84" tips={[[[136, 84], [136, 124]]]} />
+    </>
+  ),
+};

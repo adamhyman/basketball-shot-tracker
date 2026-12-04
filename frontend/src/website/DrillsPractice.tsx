@@ -1,0 +1,170 @@
+// The Drills and Conditioning tabs on Practice: basketball drills, each with a drawing and how it's done. Pick one,
+// then record how many sets the player did on a day.
+import { useState } from 'react';
+import { Pressable, Text, View, useWindowDimensions } from 'react-native';
+
+import { DrillPicture } from '../components/DrillPicture';
+import { formatDate, startOfDay } from '../dates';
+import { DRILL_CATEGORIES, DRILLS, type Drill, type DrillTab } from '../drills';
+import { useTheme } from '../theme';
+import { api, fullName, type ApiDrillSession, type ApiUser, type SyncData } from './api';
+import { Button, Card, confirm, DayField, Field, timeOnDay } from './ui';
+
+// Records made here are new to the server, so they're sent with a made-up clientId.
+const newClientId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+const setsText = (sets: number) => `${sets} set${sets === 1 ? '' : 's'}`;
+
+export function DrillsPractice({
+  tab,
+  player,
+  you,
+  sessions,
+  save,
+  busy,
+}: {
+  tab: DrillTab;
+  player: ApiUser;
+  you: boolean;
+  // This player's basketball drill sessions.
+  sessions: ApiDrillSession[];
+  save: (changes: Parameters<typeof api.save>[0], message?: string | null) => Promise<SyncData | null>;
+  busy: boolean;
+}) {
+  const { t } = useTheme();
+  const { width } = useWindowDimensions();
+  const [drillId, setDrillId] = useState<string | null>(null);
+  const [day, setDay] = useState(() => startOfDay(Date.now()));
+  const [sets, setSets] = useState('');
+
+  const drill = DRILLS.find((d) => d.id === drillId);
+  const total = (d: Drill) => sessions.filter((s) => s.drill === d.id).reduce((sum, s) => sum + s.sets, 0);
+  const setsOk = /^\d+$/.test(sets) && Number(sets) > 0 && Number(sets) <= 1000;
+  const whose = you ? 'you' : player.firstName || fullName(player);
+
+  const open = (id: string | null) => {
+    setDrillId(id);
+    setDay(startOfDay(Date.now()));
+    setSets('');
+  };
+
+  const record = async () => {
+    if (!drill || !setsOk) return;
+    const date = timeOnDay(day);
+    const saved = await save(
+      {
+        drillSessions: [
+          { clientId: newClientId(), playerId: player.id, sport: drill.sport, drill: drill.id, sets: Number(sets), date, updatedAt: Date.now() },
+        ],
+      },
+      `Saved ${setsText(Number(sets))} of ${drill.name} on ${formatDate(date)} for ${whose}.`,
+    );
+    if (saved) setSets('');
+  };
+
+  const remove = async (s: ApiDrillSession) => {
+    if (!(await confirm(`Delete ${setsText(s.sets)} from ${formatDate(s.date)}?`, 'Delete'))) return;
+    await save({ drillSessions: [{ id: s.id, updatedAt: Date.now(), deleted: true }] });
+  };
+
+  const body = { color: t.mutedStrong, lineHeight: 22 };
+
+  if (drill) {
+    const history = sessions.filter((s) => s.drill === drill.id).sort((a, b) => b.date - a.date);
+    return (
+      <Card title={drill.name}>
+        <View style={{ flexDirection: 'row', marginBottom: 12 }}>
+          <Button label={tab === 'drills' ? '‹ All drills' : '‹ All conditioning'} kind="secondary" onPress={() => open(null)} />
+        </View>
+        <View style={{ flexDirection: width >= 700 ? 'row' : 'column', gap: 20 }}>
+          <DrillPicture drill={drill.id} width={Math.min(width - 72, 320)} />
+          <View style={{ flex: 1, gap: 10 }}>
+            <Text style={body}>{drill.description}</Text>
+            <Text style={{ color: t.text, fontWeight: '700' }}>One set: {drill.set}</Text>
+            {drill.steps.map((step, i) => (
+              <View key={step} style={{ flexDirection: 'row', gap: 8 }}>
+                <Text style={{ color: t.muted, fontWeight: '700', width: 18 }}>{i + 1}.</Text>
+                <Text style={[body, { flex: 1 }]}>{step}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+
+        <View style={{ borderTopWidth: 1, borderTopColor: t.grid, marginTop: 20, paddingTop: 16 }}>
+          <Text style={{ fontSize: 16, fontWeight: '700', color: t.heading, marginBottom: 12 }}>
+            How many sets did {whose} do?
+          </Text>
+          <DayField day={day} onChange={setDay} />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', columnGap: 8, marginTop: 12 }}>
+            <View style={{ maxWidth: 220, flexGrow: 1 }}>
+              <Field label="Sets" value={sets} onChangeText={setSets} keyboardType="number-pad" placeholder="0" onSubmitEditing={record} />
+            </View>
+            <View style={{ marginBottom: 12 }}>
+              <Button label="Save" onPress={record} busy={busy} disabled={!setsOk} />
+            </View>
+          </View>
+          {sets !== '' && !setsOk && <Text style={{ color: '#e03131', marginBottom: 8 }}>Enter a number of sets from 1 to 1000.</Text>}
+        </View>
+
+        <Text style={{ color: t.mutedStrong, fontWeight: '600', marginTop: 8 }}>
+          {history.length ? `Total: ${setsText(total(drill))}` : `No sets recorded yet.`}
+        </Text>
+        {history.map((s) => (
+          <View key={s.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderTopWidth: 1, borderTopColor: t.grid }}>
+            <Text style={{ flex: 1, color: t.text }}>{formatDate(s.date)}</Text>
+            <Text style={{ color: t.text }}>{setsText(s.sets)}</Text>
+            <Pressable
+              onPress={() => remove(s)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Delete ${setsText(s.sets)} from ${formatDate(s.date)}`}
+              style={{ paddingLeft: 14 }}
+            >
+              <Text style={{ color: t.muted }}>✕</Text>
+            </Pressable>
+          </View>
+        ))}
+      </Card>
+    );
+  }
+
+  // Two across on a phone, more on a wider screen.
+  const columns = width >= 860 ? 4 : width >= 600 ? 3 : 2;
+  const tile = (Math.min(width, 860) - 32 - (columns - 1) * 12) / columns;
+  return (
+    <View style={{ gap: 16 }}>
+      {DRILL_CATEGORIES.filter((category) => category.tab === tab).map((category) => (
+        <View key={category.key} style={{ gap: 10 }}>
+          <Text style={{ fontSize: 18, fontWeight: '700', color: t.heading }}>{category.label}</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+            {DRILLS.filter((d) => d.sport === 'basketball' && d.category === category.key).map((d) => {
+              const done = total(d);
+              return (
+                <Pressable
+                  key={d.id}
+                  onPress={() => open(d.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={d.name}
+                  style={({ pressed }) => ({
+                    width: tile,
+                    backgroundColor: t.surface,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: t.grid,
+                    padding: 10,
+                    gap: 6,
+                    opacity: pressed ? 0.8 : 1,
+                  })}
+                >
+                  <DrillPicture drill={d.id} width={tile - 22} />
+                  <Text style={{ color: t.heading, fontWeight: '700' }}>{d.name}</Text>
+                  <Text style={{ color: t.muted, fontSize: 13 }}>{done ? `${setsText(done)} done` : d.set}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
