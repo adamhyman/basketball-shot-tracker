@@ -2,7 +2,7 @@
 # In Render: New > Blueprint, then pick this repository. It asks for the values marked sync: false.
 services:
   - type: web
-    name: shot-tracker-api
+    name: everygamehq-api
     runtime: python
     rootDir: backend
     # Free instances sleep after ~15 minutes without traffic and take up to a minute to wake.
@@ -62,7 +62,7 @@ services:
 
   # The parents and coaches website: the Expo app's web build, served as static files (free).
   - type: web
-    name: shot-tracker-web
+    name: everygamehq-web
     runtime: static
     rootDir: mobile
     buildCommand: npm ci && npx expo export --platform web
@@ -75,7 +75,7 @@ services:
     envVars:
       # The API's address, built into the site.
       - key: EXPO_PUBLIC_API_URL
-        value: https://shot-tracker-api-t3j9.onrender.com
+        value: https://api.everygamehq.com
 
 databases:
   - name: shot-tracker-db
