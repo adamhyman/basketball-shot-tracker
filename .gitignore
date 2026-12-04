@@ -6,8 +6,8 @@ web-build/
 expo-env.d.ts
 
 # Native builds
-mobile/ios/
-mobile/android/
+frontend/ios/
+frontend/android/
 
 # Backend (Django)
 __pycache__/

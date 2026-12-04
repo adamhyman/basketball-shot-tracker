@@ -64,7 +64,7 @@ services:
   - type: web
     name: everygamehq-web
     runtime: static
-    rootDir: mobile
+    rootDir: frontend
     buildCommand: npm ci && npx expo export --platform web
     staticPublishPath: dist
     # The site has its own pages (like /invite), so every path loads the app.

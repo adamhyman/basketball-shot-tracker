@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Layout
 
-- `mobile/`: one Expo / React Native codebase that is two products. [mobile/index.ts](mobile/index.ts) registers `App` (the shot tracker) on phones and `src/website/Website` (the parents and coaches website) on the web.
+- `frontend/`: one Expo / React Native codebase that is two products. [frontend/index.ts](frontend/index.ts) registers `App` (the shot tracker) on phones and `src/website/Website` (the parents and coaches website) on the web.
 - `backend/`: Django + Django REST Framework API. [backend/README.md](backend/README.md) documents every endpoint; keep its API table up to date when adding or changing endpoints.
 - `render.yaml`: production on Render: the API (Postgres), and the website as a static Expo web export. Every website path is rewritten to `index.html`, so the website routes on `window.location.pathname` itself (see `Website.tsx`).
 
@@ -28,7 +28,7 @@ uv run manage.py makemigrations <app> -n <name>
 Mobile / website:
 
 ```sh
-cd mobile
+cd frontend
 npx expo start            # phones (Expo Go)
 npm run web               # the website, on http://localhost:8081
 npm run typecheck         # tsc --noEmit; there is no linter or JS test suite
@@ -56,7 +56,7 @@ Locally, with no `DATABASE_URL` the backend uses SQLite, and with no `RESEND_API
 
 Any code that saves a `SyncedModel` (like `Link`) outside sync must set `version=next_version()` and `updated_at`, or clients won't see the change. `User.save()` does this itself.
 
-The website always syncs from cursor 0 (`api.load()` / `api.save()` in `mobile/src/website/api.ts`) and keeps nothing between visits. The phone app's own data (shots, practice) is stored locally in AsyncStorage (`App.tsx`) and doesn't sync yet; its My account tab reuses the website's screens and API client.
+The website always syncs from cursor 0 (`api.load()` / `api.save()` in `frontend/src/website/api.ts`) and keeps nothing between visits. The phone app's own data (shots, practice) is stored locally in AsyncStorage (`App.tsx`) and doesn't sync yet; its My account tab reuses the website's screens and API client.
 
 ### Friends, photos, and videos (`backend/gallery`)
 
@@ -66,7 +66,7 @@ Friend requests, uploads, tags, and abuse reports. A youth's parents answer for 
 
 Coaches' locations, schedules (`CoachSchedule`: weekly hours in minutes after midnight in the coach's time zone, keyed by weekday `"0"` = Monday, and holidays off), per-date changes (`DateChange`), holidays (`holidays.py`), and events with sign-ups. Event pages are public (`/events/<id>` or `/event/<slug>` on the website).
 
-### Website (`mobile/src/website`)
+### Website (`frontend/src/website`)
 
 `Website.tsx` picks the page from the URL: the header's sections (`/` Home, `/players`, `/practice`, `/photos`, `/schedule`, `/notifications`, `/account`; any other address shows Home), legal pages, `/events/<id>`, `/event/<slug>`, `/player/<u>`, `/coach/<u>`, and `/invite?token=`. In-site links use `history.pushState`. `api.ts` holds every API call and type. Shared form pieces are in `ui.tsx` (`Card`, `Field`, `Button`, `Choice`, `Message`, `confirm`). The website reuses the phone app's screens and court drawing (`src/screens`, `src/court`) for stats, heat maps, and practice charts; server ids are numbers, so they're converted to the app's text ids first.
 
