@@ -35,7 +35,7 @@ Locally nothing changes: with no `DATABASE_URL` it uses SQLite, and with no `RES
 - `accounts`: `User` (Player, Coach, Youth, or Parent), `Link` (a coach or parent who can see and record for another user), login, email verification, claiming accounts, login links, and parent invites.
 - `tracker`: shots, free throws, rebounds, practice locations, and practice sessions.
 - `sync`: the change counter and `POST /api/sync/`.
-- `scheduling`: coaches' locations, availability, and events, and the holiday dates in `scheduling/holidays.py`.
+- `scheduling`: coaches' locations, schedules (weekly hours and holidays off), and events, and the holiday dates in `scheduling/holidays.py`.
 - `gallery`: friends, uploaded photos and videos, tags, and abuse reports.
 
 ## API
@@ -44,7 +44,7 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 
 | Endpoint | Body | |
 |---|---|---|
-| `POST /api/auth/register/` | `firstName, lastName, type, email and/or phone, password` | Returns `{token, user}` and emails a verification code |
+| `POST /api/auth/register/` | `firstName, lastName, roles, birthDate` (YYYY-MM-DD), `phone`, and optional `email` | Texts a login code to the phone; `POST /api/auth/code/verify/` with it finishes signing up. Refused for anyone 14 or under, whose parent or guardian signs up and adds them |
 | `POST /api/auth/login/` | `identifier` (email or phone), `password` | Returns `{token, user}` |
 | `POST /api/auth/logout/` | | Logs out all devices |
 | `GET /api/auth/me/` | | The logged-in user. Edit your own profile by syncing your `users` record, including an optional `username`: 3 to 30 letters, numbers, `_` or `-`, no spaces, kept lowercase and unique |
@@ -55,14 +55,18 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/auth/claim/start/` | `email` | Emails a code to a user a coach or parent added |
 | `POST /api/auth/claim/finish/` | `email, code, password` | Sets the password, returns `{token, user}` |
 | `POST /api/auth/youth/` | `firstName, lastName, birthDate (YYYY-MM-DD), email, phone, parentEmail, parentPhone` | A coach or parent adds a Youth, linked to them. Returns `{user, link}` |
+| `GET /api/auth/youth/<id>/people/` | | A Youth's parents and coaches with their email and phone, family first, for any of them to see. Returns `{people: [{user, email, phone, role, relationship, alsoCoach, you}]}` |
 | `POST /api/auth/login-links/` | `userId` | A parent makes a one-time login link for their Youth. Returns `{url, expiresAt}` |
 | `POST /api/auth/login-links/use/` | `token` | Logs in with a login link's token. Returns `{token, user}` |
-| `POST /api/auth/parent-invites/` | `youthId, via` (`email` or `phone`) | A youth's coach or parent invites the youth's parent. Email is sent by the server; phone returns `{phone, message, url, expiresAt}` for the app to text |
+| `POST /api/auth/parent-invites/` | `youthId, via` (`email` or `phone`) | A youth's coach or parent invites the youth's parent. Once the youth has a parent or guardian, only their family can. Email is sent by the server; phone returns `{phone, message, url, expiresAt}` for the app to text |
 | `POST /api/auth/parent-invites/info/` | `token` | No login needed. Returns `{youth, invitedBy, email, phone, hasAccount}` so the app can offer sign up or log in |
 | `POST /api/auth/parent-invites/accept/` | `token` | Links the logged-in user to the youth as a parent |
 | `GET /api/people/player/<username>/`, `GET /api/people/coach/<username>/` | | No login needed. What the website's `/player/<username>` and `/coach/<username>` pages show. A youth's last name is only an initial. A coach's page lists upcoming events and, for a logged-in parent, their children and whether this coach coaches them |
 | `POST /api/coach-requests/` | `coachId, youthId` | A parent asks a coach to coach their youth player. The coach gets a notification |
 | `POST`/`DELETE /api/coach-requests/<id>/` | `answer` (`accept` or `deny`) | The coach answers; accepting links them to the youth as a coach, and the parent gets a notification. `DELETE`: the parent takes it back |
+| `GET /api/guardian-requests/` | | The parent or guardian requests you sent that are still waiting |
+| `POST /api/guardian-requests/` | `username`, optional `relationship` (default `parent`) | A player under 19 asks someone to be their parent or guardian. They get a notification |
+| `POST`/`DELETE /api/guardian-requests/<id>/` | `answer` (`accept` or `deny`) | The person asked answers; accepting links them to the player as a parent (adding Parent to their account), so they can sign the player up for events and ask coaches to coach them. The player gets a notification. `DELETE`: the player takes it back |
 | `GET /api/notifications/` | | Your notifications, newest first, and `unread` |
 | `POST /api/notifications/read/` | | Marks them read, except ones still waiting for your answer |
 | `GET`/`POST /api/friends/` | `username` or `userId` | Your friends and the requests you sent that are waiting, or ask someone to be friends. Requests to a youth go to their parents; a youth's own requests wait for a parent's OK first |
@@ -74,12 +78,12 @@ Send `Authorization: Token <token>` on everything except register, login, and cl
 | `POST /api/media/<id>/tags/` | `userId` | The uploader tags someone. Accepted right away if the uploader answers for them (themselves, or their own child); otherwise they, or a youth's parents, get a notification |
 | `POST`/`DELETE /api/media-tags/<id>/` | `answer` (`accept` or `decline`) | The person tagged, or a youth's parent, answers. `DELETE` removes the tag |
 | `POST /api/media/<id>/report/` | `reason` | Reports it as abuse. It's hidden from everyone until reviewed under Abuse reports in the Django admin |
-| `GET`/`PUT /api/availability/` | `weekly, daysOff, timezone` | Coaches only. Weekly hours repeat every week: `{"0": [[540, 720]]}` is Mondays 9 AM to noon, in minutes in the coach's time zone. `daysOff` lists holiday keys |
-| `GET /api/availability/calendar/?start=YYYY-MM-DD&days=N` | | When and where the coach is available on each date, after holidays, date changes, and events, plus that day's events |
-| `PUT`/`DELETE /api/availability/dates/YYYY-MM-DD/` | `ranges` | Sets the coach's hours on one date (`[]` for unavailable), or goes back to the usual hours. Wins over weekly hours and holidays |
-| `GET /api/availability/holidays/?year=YYYY` | | The holidays a coach can take off, with their dates that year |
-| `GET`/`POST /api/locations/` | `name, address` | Coaches only. Their locations (`?all=1` includes removed ones), or add one. Availability ranges can name one as a third item: `[540, 720, 3]` |
-| `PUT`/`DELETE /api/locations/<id>/` | `name, address` | Rename or remove a location. Removing keeps its events, and takes availability there off the schedule |
+| `GET`/`PUT /api/coach-schedule/` | `weekly, daysOff, timezone` | Coaches only. Weekly hours repeat every week: `{"0": [[540, 720]]}` is Mondays 9 AM to noon, in minutes in the coach's time zone. `daysOff` lists holiday keys. The four `coach-schedule` addresses also answer at their old names under `/api/availability/`, for older phone apps |
+| `GET /api/coach-schedule/calendar/?start=YYYY-MM-DD&days=N` | | When and where the coach is available on each date, after holidays, date changes, and events, plus that day's events |
+| `PUT`/`DELETE /api/coach-schedule/dates/YYYY-MM-DD/` | `ranges` | Sets the coach's hours on one date (`[]` for unavailable), or goes back to the usual hours. Wins over weekly hours and holidays |
+| `GET /api/coach-schedule/holidays/?year=YYYY` | | The holidays a coach can take off, with their dates that year |
+| `GET`/`POST /api/locations/` | `name, address` | Coaches only. Their locations (`?all=1` includes removed ones), or add one. A coach's hours can name one as a third item: `[540, 720, 3]` |
+| `PUT`/`DELETE /api/locations/<id>/` | `name, address` | Rename or remove a location. Removing keeps its events, and takes the coach's hours there off their schedule |
 | `GET`/`POST /api/events/` | `title, description, date, start, end, locationId` | Coaches only. Events from `?start=` to `&end=` (default: the next year), or add one, like a skills clinic from 2 to 4 PM (`start: 840, end: 960`). An event's time isn't available |
 | `PUT`/`DELETE /api/events/<id>/` | same as above | Change or delete an event |
 | `POST /api/sync/` | `cursor, changes` | See `sync/views.py` |
@@ -92,15 +96,15 @@ To get the child onto their own device, the parent makes a login link and shares
 
 ## Parent invites
 
-When a coach or parent sets a Youth's `parentEmail`, the server emails that address an invite to link their account to the Youth. The email asks them to sign up, or to connect their account if they already have one. There's no texting service, so for `parentPhone` the app calls `parent-invites/` with `via: "phone"` and texts the returned `message` from the user's own phone. Only the Youth's coaches and parents set these fields; the Youth's own edits leave them unchanged.
+When a coach or parent sets a Youth's `parentEmail`, the server emails that address an invite to link their account to the Youth. The email asks them to sign up, or to connect their account if they already have one. There's no texting service, so for `parentPhone` the app calls `parent-invites/` with `via: "phone"` and texts the returned `message` from the user's own phone. Only the Youth's coaches and parents set these fields; the Youth's own edits leave them unchanged. Once the Youth has a parent or guardian, only family can invite them or change the Youth's profile (by syncing, or their photo); a coach's changes are rejected.
 
-The invite link opens `/invite/<token>/`, a page whose button opens the app at `APP_INVITE_URL?token=<token>` (default `shottracker://invite`). The app calls `parent-invites/info/` to show who invited them, has the parent sign up or log in, then calls `parent-invites/accept/`, which links them to the Youth with the role `parent`. A parent linked this way can see and record for the Youth and make login links for them.
+The invite link opens `/invite/<token>/`, a page whose button opens the app at `APP_INVITE_URL?token=<token>` (default `everygamehq://invite`). The app calls `parent-invites/info/` to show who invited them, has the parent sign up or log in, then calls `parent-invites/accept/`, which links them to the Youth with the role `parent`. A parent linked this way can see and record for the Youth and make login links for them.
 
 An invite works once, expires after 30 days, and stops working if the Youth's parent email or phone changes. Sending a new one to the same address replaces the old one. The Youth and the person who sent the invite can't accept it.
 
 The link opens `/login/<token>/`, a page whose button opens the app at `APP_LOGIN_URL?token=<token>`. The app then calls `login-links/use/`. Opening the page doesn't use up the link, because message apps open links to show previews. A link works once, expires after 7 days, and making a new one stops the old one from working.
 
-`APP_LOGIN_URL` defaults to `shottracker://login`, the app's scheme. Expo Go ignores that scheme, so while testing in Expo Go set it to the `exp://` address Expo prints plus `/--/login`.
+`APP_LOGIN_URL` defaults to `everygamehq://login`, the app's scheme. Expo Go ignores that scheme, so while testing in Expo Go set it to the `exp://` address Expo prints plus `/--/login`. Builds of the app also still open links using the old scheme, `shottracker://`, so links sent before the rename keep working.
 
 ## How sync works
 
@@ -108,6 +112,6 @@ Every record has a numeric id the server assigns, an `updatedAt` time, and a `de
 
 Shots, free throws, rebounds, practice locations, and practice sessions can be recorded offline. Until one syncs it has no id, so the phone sends it with a `clientId`: a key it makes up, unique among the records that user made. The server saves the `clientId` with the record and sends it back alongside the new id, so the phone can match them up. Sending the same `clientId` again updates the record instead of adding another, so a sync that failed partway can just be sent again. A practice session made offline names its location by `locationClientId` until the location has an id.
 
-Accounts and links can't be made by syncing: they need a connection. Several accounts can be logged in on one phone (say, two kids), and each syncs with its own token.
+Accounts and links can't be made by syncing: they need a connection. Syncing can delete a link, and a parent or guardian can change their link's `relationship` (`parent`, `legal_guardian`, `grandparent`, `older_sibling`, `aunt_uncle`, or `other_family`). Several accounts can be logged in on one phone (say, two kids), and each syncs with its own token.
 
 A user can see and record for themselves and for anyone they manage through a `Link`. Links are made when a coach or parent adds a Youth, or when a parent accepts an invite. See [`sync/views.py`](sync/views.py) for the details.

@@ -1,5 +1,6 @@
 """People's own pages (/player/<username> and /coach/<username> on the website), parents asking coaches to coach
-their youth players, and the notifications those requests make."""
+their children, players under 19 asking someone to be their parent or guardian, and the notifications those
+requests make."""
 
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -13,11 +14,13 @@ from gallery.views import friendship_for_viewer
 from scheduling.models import CoachEvent
 from sync.models import next_version
 
-from .models import CoachRequest, Link, Notification, User, public_json
+from .models import CoachRequest, GuardianRequest, Link, Notification, User, public_json
 from .profiles import parse_id
 
 # How many upcoming events a coach's page lists.
 COACH_PAGE_EVENTS = 20
+# Players younger than this can add a parent or guardian to their account.
+GUARDIAN_REQUEST_AGE = 19
 
 
 def error(message, code=status.HTTP_400_BAD_REQUEST):
@@ -25,10 +28,10 @@ def error(message, code=status.HTTP_400_BAD_REQUEST):
 
 
 def parents_children(user):
-    """The youth players this user is a parent of."""
+    """The players this user is a parent or guardian of: youth they added or were invited to, and players who
+    added them."""
     return User.objects.filter(
-        type=User.Type.YOUTH, manager_links__manager=user, manager_links__role=Link.Role.PARENT,
-        manager_links__deleted=False,
+        manager_links__manager=user, manager_links__role=Link.Role.PARENT, manager_links__deleted=False,
     ).order_by('first_name', 'last_name')
 
 
@@ -156,6 +159,101 @@ def coach_request(request, request_id):
     return Response(found.to_json())
 
 
+@api_view(['GET', 'POST'])
+def guardian_requests(request):
+    """GET: the requests you sent that are still waiting. POST {username, relationship}: a player under 19 asks
+    someone to be their parent or guardian (relationship says how, default parent). They get a notification to
+    accept or deny."""
+    player = request.user
+    if request.method == 'GET':
+        mine = GuardianRequest.objects.filter(player=player, status=GuardianRequest.Status.PENDING).select_related(
+            'player', 'parent'
+        )
+        return Response({'requests': [r.to_json() for r in mine]})
+
+    if player.type != User.Type.ADULT or not player.is_player:
+        return error('Only players can add a parent or guardian.', status.HTTP_403_FORBIDDEN)
+    if player.age is None or player.age >= GUARDIAN_REQUEST_AGE:
+        return error(f'Players under {GUARDIAN_REQUEST_AGE} can add a parent or guardian.', status.HTTP_403_FORBIDDEN)
+    relationship = request.data.get('relationship') or Link.Relationship.PARENT
+    if relationship not in Link.Relationship.values:
+        return error('Choose how they are related to you.')
+    username = str(request.data.get('username') or '').strip().lower()
+    parent = (
+        User.objects.filter(username=username, is_active=True).exclude(type=User.Type.YOUTH).first()
+        if username else None
+    )
+    if parent is None:
+        return error('No one has that username.', status.HTTP_404_NOT_FOUND)
+    name = parent.first_name or 'They'
+    if parent == player:
+        return error("You can't add yourself.")
+    if Link.objects.filter(manager=parent, member=player, role=Link.Role.PARENT, deleted=False).exists():
+        return error(f'{name} is already your parent or guardian here.')
+    try:
+        with transaction.atomic():
+            found = GuardianRequest.objects.create(player=player, parent=parent, relationship=relationship)
+            Notification.objects.create(user=parent, kind=Notification.Kind.GUARDIAN_REQUEST, guardian_request=found)
+    except IntegrityError:
+        return error(f'You already asked {name}.', status.HTTP_409_CONFLICT)
+    return Response(found.to_json(), status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST', 'DELETE'])
+def guardian_request(request, request_id):
+    """POST {answer: "accept" or "deny"}: the person asked answers. Accepting links them to the player as a parent
+    (adding Parent to their account), so they can sign the player up for coaching and events. The player gets a
+    notification either way. DELETE: the player takes it back."""
+    with transaction.atomic():
+        found = GuardianRequest.objects.select_for_update().filter(pk=request_id).first()
+        if found is None or request.user.pk not in (found.player_id, found.parent_id):
+            return error('No such request.', status.HTTP_404_NOT_FOUND)
+        if found.status != GuardianRequest.Status.PENDING:
+            return error(f'This request was already {found.status}.', status.HTTP_409_CONFLICT)
+
+        if request.method == 'DELETE':
+            if request.user.pk != found.player_id:
+                return error('Only the player who asked can cancel it.', status.HTTP_403_FORBIDDEN)
+            found.status = GuardianRequest.Status.CANCELED
+            found.answered_at = timezone.now()
+            found.save()
+            # The person asked has nothing left to answer.
+            Notification.objects.filter(guardian_request=found, kind=Notification.Kind.GUARDIAN_REQUEST).delete()
+            return Response(found.to_json())
+
+        if request.user.pk != found.parent_id:
+            return error('Only the person asked can answer it.', status.HTTP_403_FORBIDDEN)
+        answer = request.data.get('answer')
+        if answer not in ('accept', 'deny'):
+            return error('answer must be accept or deny.')
+        if answer == 'accept':
+            parent = found.parent
+            if not parent.is_parent:
+                parent.is_parent = True
+                parent.save(update_fields=['is_parent'])
+            link = Link.objects.filter(manager=parent, member=found.player, deleted=False).first()
+            if link is None:
+                Link.objects.create(
+                    manager=parent, member=found.player, role=Link.Role.PARENT, relationship=found.relationship,
+                    updated_at=timezone.now(), version=next_version(),
+                )
+            elif link.role == Link.Role.COACH:
+                # Their coach is family too, like an aunt who coaches their team.
+                link.role, link.relationship, link.also_coach = Link.Role.PARENT, found.relationship, True
+                link.updated_at, link.version = timezone.now(), next_version()
+                link.save()
+            found.status = GuardianRequest.Status.ACCEPTED
+        else:
+            found.status = GuardianRequest.Status.DENIED
+        found.answered_at = timezone.now()
+        found.save()
+        Notification.objects.filter(guardian_request=found, kind=Notification.Kind.GUARDIAN_REQUEST).update(read=True)
+        Notification.objects.create(
+            user=found.player, kind=Notification.Kind.GUARDIAN_REQUEST_ANSWERED, guardian_request=found
+        )
+    return Response(found.to_json())
+
+
 def waiting_for_answer():
     """Notifications someone still has to answer, which stay unread until they do."""
     kind = Notification.Kind
@@ -164,6 +262,7 @@ def waiting_for_answer():
         | Q(kind=kind.FRIEND_APPROVAL, friendship__status='pending', friendship__from_approved=False)
         | Q(kind=kind.FRIEND_REQUEST, friendship__status='pending', friendship__from_approved=True)
         | Q(kind=kind.MEDIA_TAG, media_tag__status='pending')
+        | Q(kind=kind.GUARDIAN_REQUEST, guardian_request__status=GuardianRequest.Status.PENDING)
     )
 
 
@@ -175,6 +274,7 @@ def notifications(request):
         'coach_request__coach', 'coach_request__youth', 'coach_request__requested_by',
         'friendship__from_user', 'friendship__to_user',
         'media_tag__person', 'media_tag__tagged_by', 'media_tag__media__uploaded_by',
+        'guardian_request__player', 'guardian_request__parent',
     )
     return Response({
         'notifications': [n.to_json() for n in mine[:100]],

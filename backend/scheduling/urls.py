@@ -3,9 +3,14 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
-    path('availability/', views.availability),
-    path('availability/calendar/', views.availability_calendar),
-    path('availability/dates/<str:day>/', views.availability_date),
+    path('coach-schedule/', views.coach_schedule),
+    path('coach-schedule/calendar/', views.coach_schedule_calendar),
+    path('coach-schedule/dates/<str:day>/', views.coach_schedule_date),
+    path('coach-schedule/holidays/', views.holidays),
+    # The same, at their old addresses, for phone apps from before the rename.
+    path('availability/', views.coach_schedule),
+    path('availability/calendar/', views.coach_schedule_calendar),
+    path('availability/dates/<str:day>/', views.coach_schedule_date),
     path('availability/holidays/', views.holidays),
     path('locations/', views.locations),
     path('locations/<int:location_id>/', views.location),

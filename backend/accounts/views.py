@@ -17,14 +17,14 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.response import Response
 
 from . import sms
-from .backends import TEST_ACCOUNT_EMAIL, TEST_LOGIN_CODE, is_test_account
+from .backends import TEST_LOGIN_CODE, is_test_account
 from . import invites
 from .codes import send_code, use_code
 from sync.models import next_version
 
 from .login_links import create_link, use_link
-from .models import Link, ProfilePhoto, User, VerificationCode, normalize_email, normalize_phone
-from .profiles import ADULT_ACCOUNT_AGE, apply_profile, parse_id
+from .models import Link, ProfilePhoto, User, VerificationCode, family_decides, normalize_email, normalize_phone, public_json
+from .profiles import ADULT_ACCOUNT_AGE, OWN_ACCOUNT_AGE, apply_profile, parse_birth_date, parse_id
 
 
 logger = logging.getLogger(__name__)
@@ -51,8 +51,6 @@ class LoginCodeThrottle(AnonRateThrottle):
 def contact_from(identifier):
     """('email', address) or ('phone', number) from what someone typed. Raises ValidationError."""
     identifier = str(identifier or '').strip()
-    if settings.DEBUG and identifier.lower() == TEST_ACCOUNT_EMAIL:
-        return 'email', TEST_ACCOUNT_EMAIL
     if '@' in identifier:
         return 'email', normalize_email(identifier)
     phone = normalize_phone(identifier)
@@ -65,23 +63,32 @@ def contact_from(identifier):
 @permission_classes([AllowAny])
 @throttle_classes([LoginCodeThrottle])
 def register(request):
-    """Makes an account from firstName, lastName, type, email, and phone, and sends a login code to the email
-    (or the phone, without one). Logging in with it finishes signing up."""
+    """Makes an account from firstName, lastName, roles, birthDate, phone, and an optional email, and texts a
+    login code to the phone. Logging in with it finishes signing up."""
     data = request.data
     try:
         email = normalize_email(data.get('email'))
         phone = normalize_phone(data.get('phone'))
     except ValidationError as e:
         return error(e.messages[0])
-    if not email and not phone:
-        return error('Enter an email or phone number.')
+    if not phone:
+        return error('Enter your phone number.')
     if data.get('type') == User.Type.YOUTH:
         return error('Youth accounts are added by a coach or parent.')
     roles = roles_from(data)
     if not roles:
         return error('Choose Player, Coach, Parent, or more than one.')
-    if not email and not sms.available():
-        return error("We can't text codes yet, so sign up with your email.")
+    try:
+        birth_date = parse_birth_date(data.get('birthDate'))
+    except ValidationError as e:
+        return error(e.messages[0])
+    if User(birth_date=birth_date).age < OWN_ACCOUNT_AGE:
+        return error(
+            f'You need to be {OWN_ACCOUNT_AGE} or older to make your own account. A parent or guardian must create '
+            'an account first, and then add you as their player.'
+        )
+    if not sms.available():
+        return error("We can't text codes right now, so new accounts can't be made. Try again later.")
     existing = (email and User.objects.filter(email=email).first()) or (
         phone and User.objects.filter(phone=phone).first()
     )
@@ -95,6 +102,7 @@ def register(request):
         last_name=str(data.get('lastName') or '').strip()[:150],
         email=email,
         phone=phone,
+        birth_date=birth_date,
         claimed=True,
     )
     user.set_roles(roles)
@@ -103,13 +111,12 @@ def register(request):
         user.save()
     except IntegrityError:  # someone else registered the same email or phone a moment ago
         return error('An account with this email or phone number already exists. Log in instead.', 409)
-    via = 'email' if email else 'phone'
     try:
-        send_code(user, VerificationCode.Purpose.LOGIN, via, triggered_by=user)
+        send_code(user, VerificationCode.Purpose.LOGIN, 'phone', triggered_by=user)
     except OSError:
         logger.exception('Could not send a sign-up code')
         return error("Your account is made, but we couldn't text a code to that number. Try logging in again in a few minutes.", 502)
-    return Response({'detail': f'We sent a code to {email or phone}.', 'identifier': email or phone}, status=status.HTTP_201_CREATED)
+    return Response({'detail': f'We texted a code to {phone}.', 'identifier': phone}, status=status.HTTP_201_CREATED)
 
 
 @api_view(['POST'])
@@ -339,13 +346,44 @@ def youth_create(request):
     return Response({'user': youth.to_json(), 'link': link.to_json()}, status=status.HTTP_201_CREATED)
 
 
+
+@api_view(['GET'])
+def youth_people(request, youth_id):
+    """GET: a youth player's parents and coaches, with their email and phone so they can reach each other, for
+    anyone who is one of them. Family come first."""
+    youth = managed_youth(request.user, youth_id)
+    if youth is None:
+        return error('You can only see who follows your own players.', status.HTTP_404_NOT_FOUND)
+    links = Link.objects.filter(member=youth, deleted=False, manager__is_active=True).select_related('manager')
+    people = [
+        {
+            'user': public_json(link.manager),
+            'email': link.manager.email or None,
+            'phone': link.manager.phone or None,
+            'role': link.role,
+            'relationship': link.relationship or None,
+            'alsoCoach': link.also_coach,
+            'you': link.manager_id == request.user.pk,
+        }
+        for link in links
+    ]
+    people.sort(key=lambda p: (p['role'] != Link.Role.PARENT, p['user']['firstName'].lower(), p['user']['lastName'].lower()))
+    return Response({'people': people})
+
 @api_view(['POST'])
 def parent_invite_create(request):
-    """Invites a youth's parent again, or for the first time by phone.
+    """Invites a youth's parent again, or for the first time by phone. Once the youth has a parent or guardian,
+    only their family can.
     Email invites are sent by the server. Phone invites come back as a message for the app to text."""
     youth = managed_youth(request.user, request.data.get('youthId'))
     if youth is None:
         return error('You can only invite parents of youth players you manage.', status.HTTP_403_FORBIDDEN)
+    if not family_decides(youth, request.user):
+        return error(
+            f'{youth.first_name or "This player"} already has a parent or guardian, so only their family can invite '
+            'someone else.',
+            status.HTTP_403_FORBIDDEN,
+        )
     via = request.data.get('via')
     if via == 'email':
         if not youth.parent_email:
@@ -418,7 +456,8 @@ PHOTO_TYPES = {b'\xff\xd8\xff': 'image/jpeg', b'\x89PNG\r\n\x1a\n': 'image/png'}
 @api_view(['GET', 'PUT', 'DELETE'])
 def photo(request):
     """GET {photo}: your profile picture as a data URI, or null. PUT {photo} sets it from a JPEG or PNG data
-    URI or plain base64. DELETE removes it. ?userId= does the same for a youth player you coach or parent."""
+    URI or plain base64. DELETE removes it. ?userId= does the same for a youth player you coach or parent; once
+    they have a parent or guardian, only family can change it."""
     user = request.user
     user_id = request.query_params.get('userId')
     if user_id is not None:
@@ -430,6 +469,10 @@ def photo(request):
         ).first()
         if user is None:
             return error('No such player.', status.HTTP_404_NOT_FOUND)
+        if request.method != 'GET' and not family_decides(user, request.user):
+            return error(
+                f"Only {user.first_name or 'this player'}'s family can change their photo.", status.HTTP_403_FORBIDDEN
+            )
     if request.method == 'PUT':
         text = request.data.get('photo')
         if not isinstance(text, str):

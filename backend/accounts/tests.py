@@ -26,45 +26,84 @@ def emailed_code():
     return re.search(r'\b(\d{6})\b', mail.outbox[-1].body).group(1)
 
 
+def texted_code(send_text):
+    """The code in the last text sent through send_text, a patched accounts.sms.send_text."""
+    return re.search(r'\b(\d{6})\b', send_text.call_args.args[1]).group(1)
+
+
+# Texting is set up, but no texts really go out.
+@override_settings(TWILIO_ACCOUNT_SID='AC-test')
 class RegisterAndLoginTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        texting = patch('accounts.sms.send_text')
+        self.send_text = texting.start()
+        self.addCleanup(texting.stop)
 
     def register(self, **data):
-        body = {'firstName': 'Sam', 'lastName': 'Lee', 'roles': ['player']} | data
+        body = {'firstName': 'Sam', 'lastName': 'Lee', 'roles': ['player'], 'phone': '555-123-4567',
+                'birthDate': '1990-05-01'} | data
         return self.client.post('/api/auth/register/', body, format='json')
 
     def log_in(self, identifier, code=None):
         """Asks for a code for identifier and logs in with it (or with code, if given)."""
+        # Without the sign-up code, which would hold up a new one for a minute.
+        VerificationCode.objects.all().delete()
         self.client.post('/api/auth/code/', {'identifier': identifier}, format='json')
-        return self.client.post('/api/auth/code/verify/', {'identifier': identifier, 'code': code or emailed_code()}, format='json')
+        code = code or (emailed_code() if '@' in identifier else texted_code(self.send_text))
+        return self.client.post('/api/auth/code/verify/', {'identifier': identifier, 'code': code}, format='json')
 
-    def test_register_sends_a_login_code_and_the_code_logs_in(self):
-        res = self.register(email='Sam@Example.com')
+    def test_register_texts_a_login_code_and_the_code_logs_in(self):
+        res = self.register(phone='(555) 123-4567')
         self.assertEqual(res.status_code, 201)
-        self.assertEqual(res.data['identifier'], 'sam@example.com')
+        self.assertEqual(res.data['identifier'], '+15551234567')
         self.assertNotIn('token', res.data)
-        self.assertEqual(mail.outbox[-1].subject, 'Your EveryGameHQ login code')
-        res = self.client.post('/api/auth/code/verify/', {'identifier': 'sam@example.com', 'code': emailed_code()}, format='json')
+        self.assertEqual(self.send_text.call_args.args[0], '+15551234567')
+        self.assertEqual(len(mail.outbox), 0)
+        res = self.client.post('/api/auth/code/verify/', {'identifier': '+15551234567', 'code': texted_code(self.send_text)}, format='json')
         self.assertEqual(res.status_code, 200)
         self.assertTrue(res.data['token'])
-        # The code arrived, so the email is verified.
-        self.assertTrue(res.data['user']['emailVerified'])
+        # The code arrived, so the phone is verified.
+        self.assertTrue(res.data['user']['phoneVerified'])
         self.assertTrue(res.data['user']['claimed'])
 
-    def test_register_needs_email_or_phone_and_a_known_role(self):
-        self.assertEqual(self.register().status_code, 400)
-        self.assertEqual(self.register(email='a@example.com', roles=['referee']).status_code, 400)
-        self.assertEqual(self.register(email='a@example.com', roles=[]).status_code, 400)
+    def test_register_needs_a_phone_and_a_known_role(self):
+        self.assertEqual(self.register(phone='').status_code, 400)
+        self.assertEqual(self.register(phone='', email='a@example.com').status_code, 400)
+        self.assertEqual(self.register(roles=['referee']).status_code, 400)
+        self.assertEqual(self.register(roles=[]).status_code, 400)
+
+    def test_everyone_needs_a_date_of_birth(self):
+        for roles in (['player'], ['coach'], ['parent'], ['coach', 'parent']):
+            res = self.register(roles=roles, birthDate=None)
+            self.assertEqual((res.status_code, res.data['error']), (400, 'Enter a date of birth.'))
+        self.assertEqual(self.register(birthDate='2099-01-01').status_code, 400)
+        self.assertEqual(self.register(birthDate='2001-02-03').status_code, 201)
+        self.assertEqual(str(User.objects.get(phone='+15551234567').birth_date), '2001-02-03')
+
+    def test_anyone_14_or_under_signs_up_through_a_parent(self):
+        today = timezone.localdate()
+        fourteen = today.replace(year=today.year - 15) + timedelta(days=1)  # turns 15 tomorrow
+        for roles in (['player'], ['parent'], ['coach']):
+            res = self.register(roles=roles, birthDate=fourteen.isoformat())
+            self.assertEqual(res.status_code, 400)
+            self.assertEqual(
+                res.data['error'],
+                'You need to be 15 or older to make your own account. A parent or guardian must create an account '
+                'first, and then add you as their player.',
+            )
+        self.assertFalse(User.objects.exists())
+        fifteen = today.replace(year=today.year - 15)
+        self.assertEqual(self.register(birthDate=fifteen.isoformat()).status_code, 201)
 
     def test_register_with_several_roles(self):
-        self.register(email='sam@example.com', roles=['coach', 'parent'])
-        user = User.objects.get(email='sam@example.com')
+        self.register(roles=['coach', 'parent'])
+        user = User.objects.get(phone='+15551234567')
         self.assertEqual((user.type, user.roles), ('adult', ['coach', 'parent']))
 
     def test_register_with_one_type_from_older_apps(self):
-        self.register(email='sam@example.com', roles=None, type='coach')
-        self.assertEqual(User.objects.get(email='sam@example.com').roles, ['coach'])
+        self.register(roles=None, type='coach')
+        self.assertEqual(User.objects.get(phone='+15551234567').roles, ['coach'])
 
     def test_log_in_with_a_code(self):
         self.register(email='sam@example.com', phone='(555) 123-4567')
@@ -72,41 +111,23 @@ class RegisterAndLoginTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data['user']['phone'], '+15551234567')
 
-    @override_settings(DEBUG=True, TWILIO_ACCOUNT_SID='')
-    def test_phone_codes_are_texted(self):
-        texts = io.StringIO()
-        # While developing, texts are printed.
-        with patch('sys.stdout', texts):
-            self.register(phone='(555) 123-4567')
-        code = re.search(r'\b(\d{6})\b', texts.getvalue()).group(1)
-        res = self.client.post('/api/auth/code/verify/', {'identifier': '555-123-4567', 'code': code}, format='json')
-        self.assertEqual(res.status_code, 200)
-        self.assertTrue(res.data['user']['phoneVerified'])
-
-    @override_settings(DEBUG=False, TWILIO_ACCOUNT_SID='')
-    def test_no_phone_codes_without_texting(self):
-        self.assertEqual(self.register(phone='555-123-4567').status_code, 400)
-        res = self.client.post('/api/auth/code/', {'identifier': '555-123-4567'}, format='json')
-        self.assertEqual(res.status_code, 400)
-        self.assertIn('email', res.data['error'])
-
     def test_wrong_code(self):
-        self.register(email='sam@example.com')
-        code = emailed_code()
-        res = self.client.post('/api/auth/code/verify/', {'identifier': 'sam@example.com', 'code': 'nope'}, format='json')
+        self.register()
+        code = texted_code(self.send_text)
+        res = self.client.post('/api/auth/code/verify/', {'identifier': '555-123-4567', 'code': 'nope'}, format='json')
         self.assertEqual(res.status_code, 401)
         # A code only works for its own account.
-        self.register(email='other@example.com')
-        res = self.client.post('/api/auth/code/verify/', {'identifier': 'other@example.com', 'code': code}, format='json')
+        self.register(phone='555-000-1111')
+        res = self.client.post('/api/auth/code/verify/', {'identifier': '555-000-1111', 'code': code}, format='json')
         self.assertEqual(res.status_code, 401)
 
     def test_a_code_works_once_and_not_after_five_wrong_tries(self):
-        self.register(email='sam@example.com')
-        code = emailed_code()
+        self.register()
+        code = texted_code(self.send_text)
         wrong = '111111' if code != '111111' else '222222'
         for _ in range(5):
-            self.client.post('/api/auth/code/verify/', {'identifier': 'sam@example.com', 'code': wrong}, format='json')
-        res = self.client.post('/api/auth/code/verify/', {'identifier': 'sam@example.com', 'code': code}, format='json')
+            self.client.post('/api/auth/code/verify/', {'identifier': '555-123-4567', 'code': wrong}, format='json')
+        res = self.client.post('/api/auth/code/verify/', {'identifier': '555-123-4567', 'code': code}, format='json')
         self.assertEqual(res.status_code, 401)
 
     def test_asking_for_a_code_says_the_same_for_unknown_accounts(self):
@@ -126,9 +147,10 @@ class RegisterAndLoginTests(TestCase):
         self.assertEqual(statuses, [200, 200, 429])
         cache.clear()
 
-    def test_duplicate_email_is_refused(self):
+    def test_duplicate_email_or_phone_is_refused(self):
         self.register(email='sam@example.com')
-        self.assertEqual(self.register(email='sam@example.com').status_code, 409)
+        self.assertEqual(self.register(email='sam@example.com', phone='555-000-1111').status_code, 409)
+        self.assertEqual(self.register().status_code, 409)
 
     def test_edit_own_profile_by_syncing(self):
         self.register(email='sam@example.com')
@@ -143,6 +165,19 @@ class RegisterAndLoginTests(TestCase):
         self.assertEqual((me['firstName'], me['email'], me['phone']), ('Samuel', 'new@example.com', '+15557654321'))
         self.assertFalse(me['emailVerified'])
 
+    def test_your_phone_can_be_changed_but_not_removed(self):
+        self.register()
+        res = self.log_in('555-123-4567')
+        me = res.data['user']
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {res.data["token"]}')
+        record = {'id': me['id'], 'type': 'adult', 'firstName': 'Sam', 'lastName': 'Lee', 'phone': '', 'updatedAt': T}
+        res = self.client.post('/api/sync/', {'cursor': 0, 'changes': {'users': [record]}}, format='json')
+        self.assertIn('not remove it', res.data['rejected'][0]['reason'])
+        record |= {'phone': '555-000-1111', 'updatedAt': T + 1}
+        res = self.client.post('/api/sync/', {'cursor': 0, 'changes': {'users': [record]}}, format='json')
+        self.assertEqual(res.data['rejected'], [])
+        self.assertEqual(self.client.get('/api/auth/me/').data['phone'], '+15550001111')
+
     def test_me_and_logout(self):
         self.register(email='sam@example.com')
         token = self.log_in('sam@example.com').data['token']
@@ -153,12 +188,39 @@ class RegisterAndLoginTests(TestCase):
 
     @override_settings(DEBUG=True)
     def test_test_account_logs_in_with_a_fixed_code_while_developing(self):
-        User.objects.create(email='q', is_coach=True)
-        res = self.client.post('/api/auth/code/verify/', {'identifier': 'q', 'code': '000000'}, format='json')
+        User.objects.create(email='coach@everygamehq.test', is_coach=True)
+        res = self.client.post('/api/auth/code/verify/', {'identifier': 'coach@everygamehq.test', 'code': '000000'}, format='json')
         self.assertEqual(res.status_code, 200)
         with override_settings(DEBUG=False):
-            res = self.client.post('/api/auth/code/verify/', {'identifier': 'q', 'code': '000000'}, format='json')
+            res = self.client.post('/api/auth/code/verify/', {'identifier': 'coach@everygamehq.test', 'code': '000000'}, format='json')
             self.assertEqual(res.status_code, 401)
+
+
+class TextingSetupTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+    def register(self, **data):
+        body = {'firstName': 'Sam', 'lastName': 'Lee', 'roles': ['parent'], 'birthDate': '1990-05-01'} | data
+        return self.client.post('/api/auth/register/', body, format='json')
+
+    @override_settings(DEBUG=True, TWILIO_ACCOUNT_SID='')
+    def test_phone_codes_are_texted(self):
+        texts = io.StringIO()
+        # While developing, texts are printed.
+        with patch('sys.stdout', texts):
+            self.register(phone='(555) 123-4567')
+        code = re.search(r'\b(\d{6})\b', texts.getvalue()).group(1)
+        res = self.client.post('/api/auth/code/verify/', {'identifier': '555-123-4567', 'code': code}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.data['user']['phoneVerified'])
+
+    @override_settings(DEBUG=False, TWILIO_ACCOUNT_SID='')
+    def test_no_phone_codes_without_texting(self):
+        self.assertEqual(self.register(phone='555-123-4567').status_code, 400)
+        res = self.client.post('/api/auth/code/', {'identifier': '555-123-4567'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('email', res.data['error'])
 
 
 @override_settings(DEBUG=True)
@@ -167,28 +229,28 @@ class SeedTestUsersTests(TestCase):
         from django.core.management import call_command
         call_command('seed_test_users', stdout=io.StringIO())
         call_command('seed_test_users', stdout=io.StringIO())  # running again adds nothing
-        self.assertEqual(User.objects.filter(email__endswith='@shottracker.test').count(), 7)
-        youth2 = Link.objects.get(manager__email='parent2@shottracker.test')
+        self.assertEqual(User.objects.filter(email__endswith='@everygamehq.test').count(), 7)
+        youth2 = Link.objects.get(manager__email='parent2@everygamehq.test')
         self.assertEqual((youth2.member.first_name, youth2.role, youth2.relationship), ('Youth2', 'parent', 'parent'))
-        kid = User.objects.get(email='kid@shottracker.test')
+        kid = User.objects.get(email='kid@everygamehq.test')
         # Their coach, their parent, and their grandparent, who manages them like a parent.
         self.assertEqual(
             sorted(Link.objects.filter(member=kid).values_list('role', 'relationship')),
             [('coach', ''), ('parent', 'grandparent'), ('parent', 'parent')],
         )
         client = APIClient()
-        res = client.post('/api/auth/code/verify/', {'identifier': 'parent@shottracker.test', 'code': '000000'}, format='json')
+        res = client.post('/api/auth/code/verify/', {'identifier': 'parent@everygamehq.test', 'code': '000000'}, format='json')
         self.assertEqual((res.status_code, res.data['user']['firstName'], res.data['user']['lastName']), (200, 'Parent', 'Test'))
         # The youth logs in too, and stays managed by their parent.
-        res = client.post('/api/auth/code/verify/', {'identifier': 'kid@shottracker.test', 'code': '000000'}, format='json')
+        res = client.post('/api/auth/code/verify/', {'identifier': 'kid@everygamehq.test', 'code': '000000'}, format='json')
         self.assertEqual(res.status_code, 200)
         kid.refresh_from_db()
         self.assertFalse(kid.claimed)
         # No code is sent to them.
-        client.post('/api/auth/code/', {'identifier': 'coach@shottracker.test'}, format='json')
+        client.post('/api/auth/code/', {'identifier': 'coach@everygamehq.test'}, format='json')
         self.assertEqual(len(mail.outbox), 0)
         with override_settings(DEBUG=False):
-            res = client.post('/api/auth/code/verify/', {'identifier': 'coach@shottracker.test', 'code': '000000'}, format='json')
+            res = client.post('/api/auth/code/verify/', {'identifier': 'coach@everygamehq.test', 'code': '000000'}, format='json')
             self.assertEqual(res.status_code, 401)
 
 
@@ -228,7 +290,9 @@ class AddedPlayerTests(TestCase):
         self.player = User.objects.create_user('kid@example.com', None, first_name='Kid', created_by=coach)
 
     def test_added_player_cant_register_but_logs_in_with_a_code(self):
-        res = self.client.post('/api/auth/register/', {'roles': ['player'], 'email': 'kid@example.com'}, format='json')
+        body = {'roles': ['player'], 'email': 'kid@example.com', 'phone': '555-123-4567', 'birthDate': '2008-01-01'}
+        with override_settings(TWILIO_ACCOUNT_SID='AC-test'):
+            res = self.client.post('/api/auth/register/', body, format='json')
         self.assertEqual(res.status_code, 409)
         self.assertIn('Log in with a code', res.data['error'])
         self.assertFalse(self.player.claimed)
@@ -258,7 +322,7 @@ def client_for(user):
     return client
 
 
-@override_settings(APP_LOGIN_URL='shottracker://login')
+@override_settings(APP_LOGIN_URL='everygamehq://login')
 class LoginLinkTests(TestCase):
     def setUp(self):
         self.parent = User.objects.create_user('parent@example.com', PASSWORD, is_parent=True)
@@ -305,7 +369,7 @@ class LoginLinkTests(TestCase):
         token = self.token_from(self.make_link())
         page = self.client.get(f'/login/{token}/')
         self.assertEqual(page.status_code, 200)
-        self.assertContains(page, f'shottracker://login?token={token}')
+        self.assertContains(page, f'everygamehq://login?token={token}')
         self.assertEqual(self.use(token).status_code, 200)
 
     def test_new_link_replaces_the_old_one(self):
@@ -342,7 +406,7 @@ class LoginLinkTests(TestCase):
         self.assertEqual(self.make_link().status_code, 403)
 
 
-@override_settings(APP_INVITE_URL='shottracker://invite', WEB_APP_URL='https://web.example.com')
+@override_settings(APP_INVITE_URL='everygamehq://invite', WEB_APP_URL='https://web.example.com')
 class YouthAndParentInviteTests(TestCase):
     def setUp(self):
         self.coach = User.objects.create_user('coach@example.com', PASSWORD, is_coach=True, first_name='Pat', last_name='Coach')
@@ -460,7 +524,10 @@ class YouthAndParentInviteTests(TestCase):
         self.assertNotIn('email', info.data['youth'])
 
         # The parent signs up, then accepts.
-        res = APIClient().post('/api/auth/register/', {'firstName': 'Mom', 'roles': ['parent'], 'email': 'mom@example.com'}, format='json')
+        body = {'firstName': 'Mom', 'roles': ['parent'], 'email': 'mom@example.com', 'phone': '555-123-4567',
+                'birthDate': '1985-03-02'}
+        with override_settings(TWILIO_ACCOUNT_SID='AC-test'), patch('accounts.sms.send_text'):
+            res = APIClient().post('/api/auth/register/', body, format='json')
         self.assertEqual(res.status_code, 201)
         mom = User.objects.get(email='mom@example.com')
         res = self.accept(mom, token)
@@ -571,7 +638,7 @@ class YouthAndParentInviteTests(TestCase):
         token = re.search(r'/invite/([^/]+)/$', res.data['url']).group(1)
 
         page = self.client.get(f'/invite/{token}/')
-        self.assertContains(page, f'shottracker://invite?token={token}')
+        self.assertContains(page, f'everygamehq://invite?token={token}')
         self.assertContains(page, f'https://web.example.com/invite?token={token}')
 
         parent = User.objects.create_user('p@example.com', PASSWORD, is_parent=True, phone='+15552223333')
@@ -594,6 +661,39 @@ class YouthAndParentInviteTests(TestCase):
         for youth_id in [kid, str(kid), 'kid']:
             res = client_for(stranger).post('/api/auth/parent-invites/', {'youthId': youth_id, 'via': 'email'}, format='json')
             self.assertEqual(res.status_code, 403)
+
+    def test_once_a_youth_has_a_parent_only_family_can_invite(self):
+        kid = self.add_youth(parentPhone='555-222-3333')
+        parent = User.objects.create_user('p@example.com', PASSWORD, is_parent=True)
+        Link.objects.create(manager=parent, member_id=kid, role=Link.Role.PARENT, updated_at=timezone.now(), version=next_version())
+        body = {'youthId': kid, 'via': 'phone'}
+        res = client_for(self.coach).post('/api/auth/parent-invites/', body, format='json')
+        self.assertEqual(res.status_code, 403)
+        self.assertIn('already has a parent or guardian', res.data['error'])
+        self.assertEqual(client_for(parent).post('/api/auth/parent-invites/', body, format='json').status_code, 201)
+
+    def test_once_a_youth_has_a_parent_only_family_edits_their_profile(self):
+        kid = self.add_youth(email='kid@example.com')
+        self.edit(self.coach, kid, lastName='Li')
+        self.assertEqual(User.objects.get(pk=kid).last_name, 'Li')
+
+        parent = User.objects.create_user('p@example.com', PASSWORD, is_parent=True)
+        Link.objects.create(manager=parent, member_id=kid, role=Link.Role.PARENT, updated_at=timezone.now(), version=next_version())
+        for fields in [{'lastName': 'Lu'}, {'email': 'coach-owned@example.com'}, {'parentEmail': 'mom@example.com'}]:
+            res = self.edit(self.coach, kid, updated_at=T + 1, **({'lastName': 'Li', 'email': 'kid@example.com'} | fields))
+            self.assertEqual(res['rejected'][0]['reason'], "Only Kid's family can change their profile.")
+        self.assertEqual((User.objects.get(pk=kid).last_name, len(mail.outbox)), ('Li', 0))
+
+        photo = base64.b64encode(b'\xff\xd8\xff' + b'0' * 10).decode()
+        res = client_for(self.coach).put(f'/api/auth/photo/?userId={kid}', {'photo': photo}, format='json')
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(client_for(self.coach).get(f'/api/auth/photo/?userId={kid}').status_code, 200)
+
+        res = self.edit(parent, kid, updated_at=T + 2, lastName='Lu', email='kid3@example.com')
+        self.assertEqual(res['rejected'], [])
+        self.assertEqual(User.objects.get(pk=kid).email, 'kid3@example.com')
+        res = client_for(parent).put(f'/api/auth/photo/?userId={kid}', {'photo': photo}, format='json')
+        self.assertEqual(res.status_code, 200)
 
     def test_expired_or_wrong_invite_fails(self):
         self.add_youth(parentEmail='mom@example.com')
@@ -757,8 +857,10 @@ class SentEmailTests(TestCase):
         recording = {'default': {'BACKEND': 'accounts.mail.ConsoleBackend', 'OPTIONS': {'stream': io.StringIO()}}}
         client = APIClient()
         with override_settings(MAILERS=recording), self.captureOnCommitCallbacks(execute=True):
-            body = {'firstName': 'Pat', 'lastName': 'Lee', 'roles': ['parent'], 'email': 'pat@example.com'}
-            client.post('/api/auth/register/', body, format='json')
+            body = {'firstName': 'Pat', 'lastName': 'Lee', 'roles': ['parent'], 'email': 'pat@example.com',
+                    'phone': '555-123-4567', 'birthDate': '1985-03-02'}
+            with override_settings(TWILIO_ACCOUNT_SID='AC-test'), patch('accounts.sms.send_text'):
+                client.post('/api/auth/register/', body, format='json')
             parent = User.objects.get(email='pat@example.com')
             client.force_authenticate(parent)
             kid = {'firstName': 'Kim', 'lastName': 'Lee', 'birthDate': '2015-04-01', 'email': 'kim@example.com',
@@ -770,7 +872,6 @@ class SentEmailTests(TestCase):
         self.assertEqual(sent, [
             # Asked for by someone not logged in.
             ('login_code', 'kim@example.com', 0),
-            ('login_code', 'pat@example.com', parent),
             ('parent_invite', 'other-parent@example.com', parent),
         ])
 
@@ -922,3 +1023,113 @@ class ProfilePageAndCoachRequestTests(TestCase):
         self.assertEqual(self.ask().status_code, 404)
         self.assertEqual(self.page('coach', 'coachpat').status_code, 404)
         self.assertEqual(Notification.objects.count(), 0)
+
+
+class GuardianRequestTests(TestCase):
+    def setUp(self):
+        today = timezone.localdate()
+        self.player = User.objects.create_user(
+            'player@example.com', None, first_name='Sam', is_player=True, birth_date=today.replace(year=today.year - 16),
+        )
+        self.mom = User.objects.create_user('mom@example.com', None, first_name='Pat', username='pat_lee', is_player=True)
+
+    def ask(self, username='pat_lee', player=None, **data):
+        return client_for(player or self.player).post('/api/guardian-requests/', {'username': username} | data, format='json')
+
+    def answer(self, request_id, answer, user=None):
+        return client_for(user or self.mom).post(f'/api/guardian-requests/{request_id}/', {'answer': answer}, format='json')
+
+    def test_accepting_makes_them_the_players_parent(self):
+        res = self.ask(relationship='legal_guardian')
+        self.assertEqual(res.status_code, 201)
+        note = Notification.objects.get(user=self.mom)
+        self.assertEqual(note.kind, 'guardian_request')
+        # Waiting for an answer, so it stays unread.
+        client_for(self.mom).post('/api/notifications/read/')
+        self.assertEqual(client_for(self.mom).get('/api/notifications/').data['unread'], 1)
+        self.assertEqual(client_for(self.player).get('/api/guardian-requests/').data['requests'][0]['id'], res.data['id'])
+
+        self.assertEqual(self.answer(res.data['id'], 'accept', user=self.player).status_code, 403)
+        self.assertEqual(self.answer(res.data['id'], 'accept').status_code, 200)
+        link = Link.objects.get(manager=self.mom, member=self.player)
+        self.assertEqual((link.role, link.relationship), ('parent', 'legal_guardian'))
+        self.mom.refresh_from_db()
+        self.assertTrue(self.mom.is_parent)
+        self.assertEqual(Notification.objects.get(user=self.player).kind, 'guardian_request_answered')
+        self.assertEqual(client_for(self.player).get('/api/guardian-requests/').data['requests'], [])
+
+        # Now they can sign the player up for events.
+        from scheduling.views import family
+        self.assertIn(self.player, family(self.mom))
+        self.assertEqual(self.ask().status_code, 400)  # already their parent
+
+    def test_deny_and_take_back(self):
+        first = self.ask().data['id']
+        self.assertEqual(self.ask().status_code, 409)
+        self.assertEqual(self.answer(first, 'deny').status_code, 200)
+        self.assertFalse(Link.objects.exists())
+        second = self.ask().data['id']
+        self.assertEqual(client_for(self.player).delete(f'/api/guardian-requests/{second}/').status_code, 200)
+        self.assertEqual(self.answer(second, 'accept').status_code, 409)
+        self.assertFalse(Notification.objects.filter(guardian_request_id=second).exists())
+
+    def test_their_coach_becomes_family_who_coaches(self):
+        Link.objects.create(manager=self.mom, member=self.player, role='coach', updated_at=timezone.now(), version=next_version())
+        self.answer(self.ask().data['id'], 'accept')
+        link = Link.objects.get(manager=self.mom, member=self.player, deleted=False)
+        self.assertEqual((link.role, link.also_coach), ('parent', True))
+
+    def test_only_players_under_19_can_ask(self):
+        today = timezone.localdate()
+        self.player.birth_date = today.replace(year=today.year - 19)
+        self.player.save()
+        self.assertEqual(self.ask().status_code, 403)
+        self.player.birth_date = None
+        self.player.save()
+        self.assertEqual(self.ask().status_code, 403)
+        self.assertEqual(self.ask(player=self.mom, username='nobody').status_code, 403)
+
+    def test_who_can_be_asked(self):
+        self.assertEqual(self.ask('nobody').status_code, 404)
+        self.player.username = 'sam'
+        self.player.save()
+        self.assertEqual(self.ask('sam').status_code, 400)
+        User.objects.create(email='kid@example.com', username='kid', type='youth')
+        self.assertEqual(self.ask('kid').status_code, 404)
+        self.assertEqual(self.ask(relationship='boss').status_code, 400)
+
+
+class YouthPeopleTests(TestCase):
+    def setUp(self):
+        self.parent = User.objects.create_user('parent@example.com', PASSWORD, is_parent=True, first_name='Pat')
+        self.coach = User.objects.create_user('coach@example.com', PASSWORD, is_coach=True, first_name='Cole')
+        self.stranger = User.objects.create_user('other@example.com', PASSWORD, is_coach=True)
+        res = client_for(self.parent).post('/api/auth/youth/', {
+            'firstName': 'Kid', 'lastName': 'Lee', 'birthDate': '2015-04-01', 'relationship': 'grandparent',
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.kid = User.objects.get(pk=res.data['user']['id'])
+        Link.objects.create(
+            manager=self.coach, member=self.kid, role=Link.Role.COACH, updated_at=timezone.now(), version=next_version()
+        )
+
+    def people(self, user):
+        return client_for(user).get(f'/api/auth/youth/{self.kid.pk}/people/')
+
+    def test_a_coach_sees_the_family_and_coaches(self):
+        res = self.people(self.coach)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            [(p['user']['firstName'], p['role'], p['relationship'], p['you']) for p in res.data['people']],
+            [('Pat', 'parent', 'grandparent', False), ('Cole', 'coach', None, True)],
+        )
+        self.assertEqual(res.data['people'][0]['email'], 'parent@example.com')
+        self.assertIsNone(res.data['people'][0]['phone'])
+
+    def test_removed_links_are_left_out(self):
+        Link.objects.filter(manager=self.coach).update(deleted=True)
+        self.assertEqual([p['user']['firstName'] for p in self.people(self.parent).data['people']], ['Pat'])
+        self.assertEqual(self.people(self.coach).status_code, 404)
+
+    def test_others_cant_see_them(self):
+        self.assertEqual(self.people(self.stranger).status_code, 404)

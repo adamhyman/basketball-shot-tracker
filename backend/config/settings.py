@@ -199,9 +199,9 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 
 # Where a login link's page sends the child. A dev build uses the app's scheme; in Expo Go set it to
 # the exp:// address Expo prints, plus /--/login (e.g. exp://192.168.1.20:8081/--/login).
-APP_LOGIN_URL = os.environ.get('APP_LOGIN_URL', 'shottracker://login')
+APP_LOGIN_URL = os.environ.get('APP_LOGIN_URL', 'everygamehq://login')
 # Where a parent invite's page sends the parent. In Expo Go, the exp:// address plus /--/invite.
-APP_INVITE_URL = os.environ.get('APP_INVITE_URL', 'shottracker://invite')
+APP_INVITE_URL = os.environ.get('APP_INVITE_URL', 'everygamehq://invite')
 
 # Texts (login codes sent to a phone) go through Twilio. Without these, phones can't get codes, except that
 # while developing the texts are printed in the runserver terminal.

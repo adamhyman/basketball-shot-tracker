@@ -1,10 +1,10 @@
 // Small building blocks for the website's forms and cards.
 import { type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, Text, TextInput, View, type TextInputProps } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 
 import { useTheme } from '../theme';
-import { ROLES, type Role } from './api';
+import { fullName, pagePath, pageRoleOf, ROLES, type ApiUser, type Role } from './api';
 
 export function Card({ children, title }: { children: ReactNode; title?: string }) {
   const { t } = useTheme();
@@ -13,6 +13,22 @@ export function Card({ children, title }: { children: ReactNode; title?: string 
       {title && <Text style={{ fontSize: 18, fontWeight: '700', color: t.heading, marginBottom: 12 }}>{title}</Text>}
       {children}
     </View>
+  );
+}
+
+// Their name, as a link to their player or coach page in a new tab when they have one.
+export function NameLink({ person }: { person: ApiUser }) {
+  const { t } = useTheme();
+  const role = pageRoleOf(person);
+  if (!role) return <Text style={{ fontWeight: '700' }}>{fullName(person)}</Text>;
+  return (
+    <Text
+      accessibilityRole="link"
+      style={{ fontWeight: '700', color: t.accent }}
+      onPress={() => Linking.openURL(pagePath(role, person.username!))}
+    >
+      {fullName(person)}
+    </Text>
   );
 }
 

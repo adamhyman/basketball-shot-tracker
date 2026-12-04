@@ -6,7 +6,7 @@ import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { useTheme } from '../theme';
 import { agesLabel, api, ApiError, eventPath, fullName, yourLinkText, type ApiUser, type PageRole, type ProfilePage } from './api';
 import { AuthScreen } from './AuthScreen';
-import { longDate, StatusBadge, timeLabel } from './AvailabilityScreen';
+import { longDate, StatusBadge, timeLabel } from './CoachScheduleScreen';
 import { Button, Card, confirm, Message } from './ui';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');

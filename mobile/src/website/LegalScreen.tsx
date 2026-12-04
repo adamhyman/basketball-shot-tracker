@@ -5,9 +5,9 @@ import { Text, View } from 'react-native';
 import { useTheme } from '../theme';
 
 // The registered SMS brand. Carriers check that it matches the brand registration.
-export const BRAND_NAME = 'Adam Hyman';
-
 export const APP_NAME = 'EveryGameHQ';
+
+export const BRAND_NAME = APP_NAME;
 
 // Where people send privacy questions, help requests, and deletion requests.
 export const CONTACT_EMAIL = 'CONTACT EMAIL NOT SET';
@@ -69,9 +69,8 @@ function PrivacyPolicy() {
   return (
     <Page title="Privacy Policy">
       <P>
-        {APP_NAME} is a basketball shot tracking app and website operated by {BRAND_NAME} (the registered brand name for
-        our text messages; "we", "us"). This policy explains what information we collect, how we use it, and the choices
-        you have.
+        {APP_NAME} ("we", "us") is a basketball shot tracking app and website. This policy explains what information we
+        collect, how we use it, and the choices you have.
       </P>
 
       <H2>Information we collect</H2>
@@ -170,8 +169,8 @@ function TermsOfService() {
   return (
     <Page title="Terms of Service">
       <P>
-        These terms are an agreement between you and Adam Hyman ("we", "us"), who operates {APP_NAME}. By creating an
-        account or using {APP_NAME}, you agree to these terms and to our Privacy Policy.
+        These terms are an agreement between you and {BRAND_NAME} ("we", "us"). By creating an account or using{' '}
+        {APP_NAME}, you agree to these terms and to our Privacy Policy.
       </P>
 
       <H2>Accounts</H2>
@@ -233,7 +232,7 @@ function TermsOfService() {
 
       <H2>Limitation of liability</H2>
       <P>
-        To the fullest extent the law allows, Adam Hyman isn't liable for indirect, incidental, or consequential damages, or
+        To the fullest extent the law allows, {BRAND_NAME} isn't liable for indirect, incidental, or consequential damages, or
         for lost data, arising from your use of {APP_NAME}.
       </P>
 
@@ -251,7 +250,7 @@ function TermsOfService() {
 
       <H2>Contact</H2>
       <P>
-        Adam Hyman, {CONTACT_EMAIL}.
+        {BRAND_NAME}, {CONTACT_EMAIL}.
       </P>
     </Page>
   );

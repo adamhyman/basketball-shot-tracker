@@ -40,7 +40,7 @@ const migrateShot = (s: Omit<Shot, 'result'> & { result: string }): Shot => ({
   result: s.result === 'missedRebound' || s.result === 'missedNoRebound' ? 'missed' : (s.result as ShotResult),
 });
 
-// A parent's login link opens the app at .../login?token=..., like shottracker://login?token=abc, or in Expo Go
+// A parent's login link opens the app at .../login?token=..., like everygamehq://login?token=abc, or in Expo Go
 // exp://192.168.1.20:8081/--/login?token=abc.
 function loginTokenFrom(url: string | null | undefined) {
   const m = url?.match(/\/login\/?\?(?:[^#]*&)?token=([^&#]+)/);

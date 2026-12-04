@@ -1,7 +1,6 @@
 from datetime import date
 
 from django.conf import settings
-from django.core.management import call_command
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
@@ -46,7 +45,6 @@ class Command(BaseCommand):
         if not settings.DEBUG:
             self.stderr.write('DEBUG is off, so no test accounts were made.')
             return
-        call_command('ensure_test_user', stdout=self.stdout)
         with transaction.atomic():
             users = {spec['key']: self.account(spec) for spec in ACCOUNTS}
             for manager, member, role, relationship in LINKS:

@@ -166,6 +166,27 @@ class SyncTests(TestCase):
         link.refresh_from_db()
         self.assertEqual(link.role, 'coach')
 
+    def test_family_can_change_their_relationship(self):
+        kid = self.add_player(self.coach)
+        link = Link.objects.get(member_id=kid)
+        link.role, link.relationship = Link.Role.PARENT, Link.Relationship.PARENT
+        link.save()
+        res = self.sync(self.coach, {'links': [{'id': link.pk, 'relationship': 'grandparent', 'updatedAt': T + 1}]})
+        self.assertEqual(res['rejected'], [])
+        self.assertEqual(res['changes']['links'][0]['relationship'], 'grandparent')
+        res = self.sync(self.coach, {'links': [{'id': link.pk, 'relationship': 'cousin', 'updatedAt': T + 2}]})
+        self.assertEqual(len(res['rejected']), 1)
+        link.refresh_from_db()
+        self.assertEqual(link.relationship, 'grandparent')
+
+    def test_coaches_have_no_relationship_to_change(self):
+        kid = self.add_player(self.coach)
+        link = Link.objects.get(member_id=kid)
+        res = self.sync(self.coach, {'links': [{'id': link.pk, 'relationship': 'parent', 'updatedAt': T + 1}]})
+        self.assertEqual(len(res['rejected']), 1)
+        link.refresh_from_db()
+        self.assertEqual(link.relationship, '')
+
     def test_newly_linked_manager_gets_the_players_whole_history(self):
         kid = self.add_player(self.coach)
         self.sync(self.coach, {'shots': [shot('a1', kid)]})
@@ -188,7 +209,8 @@ class SyncTests(TestCase):
         kid.save()
         res = self.sync(kid)
         self.assertEqual([s['clientId'] for s in res['changes']['shots']], ['a1'])
-        self.assertEqual([m['id'] for m in res['changes']['managers']], [self.coach.pk])
+        self.assertEqual([m['id'] for m in res['changes']['followers']], [self.coach.pk])
+        self.assertEqual(res['changes']['managers'], res['changes']['followers'])
 
     def test_two_kids_on_one_phone_sync_with_their_own_logins(self):
         parent = User.objects.create_user('parent@example.com', 'pw-12345678', is_parent=True)

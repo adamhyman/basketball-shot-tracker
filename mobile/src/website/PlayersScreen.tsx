@@ -1,3 +1,4 @@
+// The Players page: you and the players you coach or are family to, with their profiles, stats, and heat maps.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from 'react-native';
 
@@ -20,7 +21,7 @@ type Section = 'account' | 'stats' | 'heat';
 const withTextIds = <T extends { id: number; playerId: number }>(records: T[]) =>
   records.map((r) => ({ ...r, id: String(r.id), playerId: String(r.playerId) }));
 
-export function Dashboard({ user }: { user: ApiUser }) {
+export function PlayersScreen({ user }: { user: ApiUser }) {
   const { t } = useTheme();
   const { width } = useWindowDimensions();
   const wide = width >= 860;
@@ -153,9 +154,9 @@ export function Dashboard({ user }: { user: ApiUser }) {
           }}
         />
       )}
-      {data.managers.length > 0 && (
+      {data.followers.length > 0 && (
         <Text style={{ color: t.muted, fontSize: 13, marginTop: 8 }}>
-          Following you: {data.managers.map(fullName).join(', ')}
+          Following you: {data.followers.map(fullName).join(', ')}
         </Text>
       )}
     </View>

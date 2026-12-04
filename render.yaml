@@ -32,10 +32,10 @@ services:
       - key: DJANGO_SUPERUSER_PASSWORD
         sync: false
       - key: APP_LOGIN_URL
-        value: shottracker://login
+        value: everygamehq://login
       # Where parent invite pages send the parent.
       - key: APP_INVITE_URL
-        value: shottracker://invite
+        value: everygamehq://invite
       # Uploaded photos and videos: a private S3-compatible bucket, like Cloudflare R2. Entered in the Render
       # dashboard. Endpoint for R2: https://<account id>.r2.cloudflarestorage.com
       - key: MEDIA_BUCKET

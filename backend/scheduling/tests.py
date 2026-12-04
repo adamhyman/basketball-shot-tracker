@@ -77,17 +77,17 @@ class HolidayDateTests(SimpleTestCase):
         self.assertEqual(holiday_dates('easter_monday', 2024), [date(2024, 4, 1)])
 
 
-class AvailabilityTests(TestCase):
+class CoachScheduleTests(TestCase):
     def setUp(self):
         self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', is_coach=True)
         self.client = APIClient()
         self.client.force_authenticate(self.coach)
 
     def put(self, **body):
-        return self.client.put('/api/availability/', body, format='json')
+        return self.client.put('/api/coach-schedule/', body, format='json')
 
     def week_of(self, start='2026-12-21', days=7):
-        res = self.client.get(f'/api/availability/calendar/?start={start}&days={days}')
+        res = self.client.get(f'/api/coach-schedule/calendar/?start={start}&days={days}')
         self.assertEqual(res.status_code, 200, res.data)
         return {d['date']: d for d in res.data['days']}
 
@@ -112,18 +112,18 @@ class AvailabilityTests(TestCase):
         everyday = {str(d): [[540, 1020]] for d in range(7)}
         self.put(weekly=everyday, daysOff=['christmas_eve', 'christmas'], timezone='America/New_York')
         days = self.week_of()
-        self.assertEqual(days['2026-12-24'], {'date': '2026-12-24', 'ranges': [], 'holiday': 'Christmas Eve', 'override': False, 'events': []})
+        self.assertEqual(days['2026-12-24'], {'date': '2026-12-24', 'ranges': [], 'holiday': 'Christmas Eve', 'changed': False, 'override': False, 'events': []})
         self.assertEqual(days['2026-12-25']['holiday'], 'Christmas Day')
         self.assertEqual(days['2026-12-26']['ranges'], [[540, 1020]])
-        self.assertEqual(self.client.get('/api/availability/').data['timezone'], 'America/New_York')
+        self.assertEqual(self.client.get('/api/coach-schedule/').data['timezone'], 'America/New_York')
 
     def test_a_date_can_add_or_remove_time(self):
         self.put(weekly={'0': [[900, 1080]]}, daysOff=['christmas_eve'])
         # Extra time on a Tuesday, a Monday off, and working on Christmas Eve after all.
-        self.client.put('/api/availability/dates/2026-12-22/', {'ranges': [[600, 660]]}, format='json')
-        self.client.put('/api/availability/dates/2026-12-21/', {'ranges': []}, format='json')
-        res = self.client.put('/api/availability/dates/2026-12-24/', {'ranges': [[540, 720]]}, format='json')
-        self.assertEqual(res.data, {'date': '2026-12-24', 'ranges': [[540, 720]], 'holiday': 'Christmas Eve', 'override': True, 'events': []})
+        self.client.put('/api/coach-schedule/dates/2026-12-22/', {'ranges': [[600, 660]]}, format='json')
+        self.client.put('/api/coach-schedule/dates/2026-12-21/', {'ranges': []}, format='json')
+        res = self.client.put('/api/coach-schedule/dates/2026-12-24/', {'ranges': [[540, 720]]}, format='json')
+        self.assertEqual(res.data, {'date': '2026-12-24', 'ranges': [[540, 720]], 'holiday': 'Christmas Eve', 'changed': True, 'override': True, 'events': []})
         days = self.week_of(days=8)
         self.assertEqual(days['2026-12-22']['ranges'], [[600, 660]])
         self.assertEqual(days['2026-12-21']['ranges'], [])
@@ -131,27 +131,37 @@ class AvailabilityTests(TestCase):
         self.assertEqual(days['2026-12-28']['ranges'], [[900, 1080]])
 
         # Going back to the usual hours.
-        res = self.client.delete('/api/availability/dates/2026-12-21/')
+        res = self.client.delete('/api/coach-schedule/dates/2026-12-21/')
         self.assertEqual(res.data['ranges'], [[900, 1080]])
-        self.assertFalse(res.data['override'])
+        self.assertFalse(res.data['changed'])
 
     def test_only_coaches(self):
         parent = User.objects.create_user('parent@example.com', 'pw-12345678', is_parent=True)
         client = APIClient()
         client.force_authenticate(parent)
-        self.assertEqual(client.get('/api/availability/').status_code, 403)
-        self.assertEqual(APIClient().get('/api/availability/').status_code, 401)
+        self.assertEqual(client.get('/api/coach-schedule/').status_code, 403)
+        self.assertEqual(APIClient().get('/api/coach-schedule/').status_code, 401)
+
+    def test_old_addresses_still_work(self):
+        # Phone apps from before the rename use /api/availability/.
+        self.put(timezone='America/New_York')
+        self.assertEqual(self.client.get('/api/availability/').data['timezone'], 'America/New_York')
+        self.client.put('/api/availability/dates/2026-12-22/', {'ranges': [[600, 660]]}, format='json')
+        self.assertEqual(self.week_of()['2026-12-22']['ranges'], [[600, 660]])
+        res = self.client.get('/api/availability/calendar/?start=2026-12-22&days=1')
+        self.assertEqual(res.data['days'][0]['ranges'], [[600, 660]])
+        self.assertEqual(self.client.get('/api/availability/holidays/?year=2026').status_code, 200)
 
     def test_holiday_list_has_this_years_dates(self):
-        res = self.client.get('/api/availability/holidays/?year=2026')
+        res = self.client.get('/api/coach-schedule/holidays/?year=2026')
         easter_row = next(h for h in res.data if h['key'] == 'easter')
         self.assertEqual(easter_row, {'key': 'easter', 'name': 'Easter', 'group': 'other', 'dates': ['2026-04-05'], 'partOf': None})
-        self.assertEqual(self.client.get('/api/availability/holidays/?year=soon').status_code, 400)
+        self.assertEqual(self.client.get('/api/coach-schedule/holidays/?year=soon').status_code, 400)
 
     def test_calendar_needs_a_start_and_a_short_range(self):
-        self.assertEqual(self.client.get('/api/availability/calendar/').status_code, 400)
-        self.assertEqual(self.client.get('/api/availability/calendar/?start=2026-12-01&days=400').status_code, 400)
-        self.assertEqual(self.client.put('/api/availability/dates/someday/', {'ranges': []}, format='json').status_code, 400)
+        self.assertEqual(self.client.get('/api/coach-schedule/calendar/').status_code, 400)
+        self.assertEqual(self.client.get('/api/coach-schedule/calendar/?start=2026-12-01&days=400').status_code, 400)
+        self.assertEqual(self.client.put('/api/coach-schedule/dates/someday/', {'ranges': []}, format='json').status_code, 400)
 
 
 class LocationAndEventTests(TestCase):
@@ -175,7 +185,7 @@ class LocationAndEventTests(TestCase):
         return res.data
 
     def day(self, iso):
-        return self.client.get(f'/api/availability/calendar/?start={iso}&days=1').data['days'][0]
+        return self.client.get(f'/api/coach-schedule/calendar/?start={iso}&days=1').data['days'][0]
 
     def test_locations(self):
         res = self.client.get('/api/locations/')
@@ -185,47 +195,47 @@ class LocationAndEventTests(TestCase):
         self.assertEqual(res.data['name'], 'Lincoln HS Gym')
         self.assertEqual(self.client.post('/api/locations/', {'name': ' '}, format='json').status_code, 400)
 
-    def test_availability_can_be_at_a_location(self):
+    def test_hours_can_be_at_a_location(self):
         # Tuesdays: 9-12 at the park, 1-3 at the gym, 3-5 anywhere.
         weekly = {'1': [[540, 720, [self.park]], [780, 900, [self.gym]], [900, 1020]]}
-        res = self.client.put('/api/availability/', {'weekly': weekly}, format='json')
+        res = self.client.put('/api/coach-schedule/', {'weekly': weekly}, format='json')
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual(self.day('2026-12-15')['ranges'], [[540, 720, [self.park]], [780, 900, [self.gym]], [900, 1020]])
 
-    def test_availability_can_be_at_several_locations(self):
+    def test_hours_can_be_at_several_locations(self):
         weekly = {'1': [[540, 720, [self.gym, self.park, self.gym]], [720, 780, []]]}
-        res = self.client.put('/api/availability/', {'weekly': weekly}, format='json')
+        res = self.client.put('/api/coach-schedule/', {'weekly': weekly}, format='json')
         self.assertEqual(res.status_code, 200, res.data)
         # Sorted without repeats, and an empty list is any location.
         self.assertEqual(res.data['weekly'], {'1': [[540, 720, sorted([self.park, self.gym])], [720, 780]]})
 
     def test_a_single_location_id_still_works(self):
-        res = self.client.put('/api/availability/', {'weekly': {'1': [[540, 720, self.park]]}}, format='json')
+        res = self.client.put('/api/coach-schedule/', {'weekly': {'1': [[540, 720, self.park]]}}, format='json')
         self.assertEqual(res.data['weekly'], {'1': [[540, 720, [self.park]]]})
 
     def test_times_at_different_locations_cant_overlap(self):
         for second in [[self.gym], [self.park, self.gym]]:
             weekly = {'1': [[540, 720, [self.park]], [660, 780, second]]}
-            res = self.client.put('/api/availability/', {'weekly': weekly}, format='json')
+            res = self.client.put('/api/coach-schedule/', {'weekly': weekly}, format='json')
             self.assertEqual(res.status_code, 400)
         # Back to back is fine, and the same places merge.
         both = sorted([self.park, self.gym])
         weekly = {'1': [[540, 720, [self.park]], [720, 780, both], [780, 840, both[::-1]]]}
-        res = self.client.put('/api/availability/', {'weekly': weekly}, format='json')
+        res = self.client.put('/api/coach-schedule/', {'weekly': weekly}, format='json')
         self.assertEqual(res.data['weekly'], {'1': [[540, 720, [self.park]], [720, 840, both]]})
 
     def test_only_your_own_locations(self):
         other = User.objects.create_user('other@example.com', 'pw-12345678', is_coach=True)
         theirs = APIClient()
         theirs.force_authenticate(other)
-        res = theirs.put('/api/availability/', {'weekly': {'1': [[540, 720, [self.park]]]}}, format='json')
+        res = theirs.put('/api/coach-schedule/', {'weekly': {'1': [[540, 720, [self.park]]]}}, format='json')
         self.assertEqual(res.data['error'], 'Unknown location.')
         res = theirs.post('/api/events/', {'title': 'X', 'date': '2026-12-22', 'start': 840, 'end': 960, 'locationId': self.park}, format='json')
         self.assertEqual(res.status_code, 400)
         self.assertEqual(theirs.delete(f'/api/locations/{self.park}/').status_code, 404)
 
-    def test_event_takes_its_time_out_of_availability(self):
-        self.client.put('/api/availability/', {'weekly': {'1': [[540, 1080, [self.park]]]}}, format='json')
+    def test_event_takes_its_time_out_of_the_hours(self):
+        self.client.put('/api/coach-schedule/', {'weekly': {'1': [[540, 1080, [self.park]]]}}, format='json')
         event = self.add_event(description='Ages 10-14')
         self.assertEqual(event['locationName'], 'Roxbury Park')
         self.assertEqual((event['start'], event['end']), (840, 960))
@@ -247,17 +257,17 @@ class LocationAndEventTests(TestCase):
                        {'locationId': None}, {'locationId': 99999}, {'end': 1500}]:
             self.add_event(expect=400, **fields)
 
-    def test_removing_a_location_keeps_its_events_but_not_its_availability(self):
+    def test_removing_a_location_keeps_its_events_but_not_its_hours(self):
         weekly = {'1': [[540, 720, [self.park]], [780, 900, [self.gym]], [900, 960, [self.park, self.gym]]]}
-        self.client.put('/api/availability/', {'weekly': weekly}, format='json')
-        self.client.put('/api/availability/dates/2099-01-06/', {'ranges': [[600, 660, [self.park]]]}, format='json')
+        self.client.put('/api/coach-schedule/', {'weekly': weekly}, format='json')
+        self.client.put('/api/coach-schedule/dates/2099-01-06/', {'ranges': [[600, 660, [self.park]]]}, format='json')
         event = self.add_event()
         self.assertEqual(self.client.delete(f'/api/locations/{self.park}/').status_code, 204)
 
         self.assertEqual([l['name'] for l in self.client.get('/api/locations/').data], ['Lincoln Gym'])
         self.assertEqual(len(self.client.get('/api/locations/?all=1').data), 2)
         # Times that were also at the gym stay, just at the gym.
-        self.assertEqual(self.client.get('/api/availability/').data['weekly'], {'1': [[780, 900, [self.gym]], [900, 960, [self.gym]]]})
+        self.assertEqual(self.client.get('/api/coach-schedule/').data['weekly'], {'1': [[780, 900, [self.gym]], [900, 960, [self.gym]]]})
         self.assertEqual(self.day('2099-01-06')['ranges'], [])
         self.assertEqual(self.client.get('/api/events/?start=2026-12-22&end=2026-12-22').data[0]['locationName'], 'Roxbury Park')
         # New events can't use it.
@@ -423,15 +433,15 @@ class CholHaMoedTests(TestCase):
         self.coach = User.objects.create_user('coach@example.com', 'pw-12345678', is_coach=True)
         self.client = APIClient()
         self.client.force_authenticate(self.coach)
-        self.client.put('/api/availability/', {'weekly': {str(d): [[540, 1020]] for d in range(7)}}, format='json')
+        self.client.put('/api/coach-schedule/', {'weekly': {str(d): [[540, 1020]] for d in range(7)}}, format='json')
 
     def off(self, *keys):
-        res = self.client.put('/api/availability/', {'daysOff': list(keys)}, format='json')
+        res = self.client.put('/api/coach-schedule/', {'daysOff': list(keys)}, format='json')
         self.assertEqual(res.status_code, 200, res.data)
         return res.data['daysOff']
 
     def available(self, iso):
-        return bool(self.client.get(f'/api/availability/calendar/?start={iso}&days=1').data['days'][0]['ranges'])
+        return bool(self.client.get(f'/api/coach-schedule/calendar/?start={iso}&days=1').data['days'][0]['ranges'])
 
     def test_yom_tov_only_or_with_chol_hamoed(self):
         self.off('passover')
@@ -444,7 +454,7 @@ class CholHaMoedTests(TestCase):
         self.assertEqual(self.off('passover_chol_hamoed', 'sukkot_chol_hamoed', 'sukkot'), ['sukkot', 'sukkot_chol_hamoed'])
 
     def test_holiday_list_says_what_chol_hamoed_goes_with(self):
-        res = {h['key']: h for h in self.client.get('/api/availability/holidays/?year=2025').data}
+        res = {h['key']: h for h in self.client.get('/api/coach-schedule/holidays/?year=2025').data}
         self.assertEqual(res['passover_chol_hamoed']['partOf'], 'passover')
         self.assertEqual(res['sukkot_chol_hamoed']['partOf'], 'sukkot')
         self.assertIsNone(res['passover']['partOf'])

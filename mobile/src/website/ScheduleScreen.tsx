@@ -1,11 +1,12 @@
-// A player's or parent's own calendar: the events they, and the youth players they're a parent of, signed up for.
+// The Schedule page: a coach's schedule, and a player's or parent's own calendar of the events they, and the youth
+// players they're a parent of, signed up for.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
 import {
   addDays,
-  AvailabilityScreen,
+  CoachScheduleScreen,
   longDate,
   MapLinks,
   MONTHS,
@@ -14,7 +15,7 @@ import {
   todayIso,
   WEEKDAYS,
   weekdayOf,
-} from './AvailabilityScreen';
+} from './CoachScheduleScreen';
 import { api, ApiError, hasOwnCalendar, hasRole, type ApiUser, type MyEvent } from './api';
 import { Button, Card, Message } from './ui';
 
@@ -193,7 +194,7 @@ export function MyCalendar() {
 export function ScheduleScreen({ user }: { user: ApiUser }) {
   const { t } = useTheme();
   const mine = hasOwnCalendar(user);
-  if (hasRole(user, 'coach')) return <AvailabilityScreen myCalendar={mine ? <MyCalendar /> : undefined} />;
+  if (hasRole(user, 'coach')) return <CoachScheduleScreen myCalendar={mine ? <MyCalendar /> : undefined} />;
   return (
     <View style={{ maxWidth: 860, width: '100%', alignSelf: 'center', gap: 16 }}>
       <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>Schedule</Text>

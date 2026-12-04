@@ -26,6 +26,8 @@ def _text(data, field, max_length=150):
 
 # A youth this old may switch to a Player, Coach, or Parent account.
 ADULT_ACCOUNT_AGE = 14
+# Anyone younger can't sign up themselves: a parent or guardian signs up first and adds them.
+OWN_ACCOUNT_AGE = 15
 
 
 def parse_birth_date(value):
@@ -47,6 +49,7 @@ def parse_birth_date(value):
 def apply_profile(user, data, editor):
     """Sets the user's name, email, phone and, for a youth edited by their coach or parent, their parent's
     email and phone, from data in the API's field names. Doesn't save. Raises ValidationError.
+    People can change their own phone number but not remove it.
     A youth's date of birth is also set this way (birthDate), and is required for a new youth.
     The username is only changed when it's sent, since older apps don't know about it.
     Returns True when the parent email is set to a new address, so the parent should get an invite."""
@@ -61,6 +64,8 @@ def apply_profile(user, data, editor):
     phone = normalize_phone(_text(data, 'phone', 30))
     if email != user.email:
         user.email, user.email_verified = email, False
+    if user.phone and not phone and editor.pk == user.pk:
+        raise ValidationError("Keep a phone number on your account. You can change it, but not remove it.")
     if phone != user.phone:
         user.phone, user.phone_verified = phone, False
 

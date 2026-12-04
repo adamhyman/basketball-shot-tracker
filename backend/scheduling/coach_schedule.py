@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import timedelta
 
 from .holidays import HOLIDAYS, PART_OF, days_off
-from .models import CoachAvailability, CoachEvent, DateOverride
+from .models import CoachEvent, CoachSchedule, DateChange
 
 DAY_MINUTES = 24 * 60
 STEP = 15  # times are on quarter hours
@@ -104,17 +104,19 @@ def subtract(ranges, busy):
     return result
 
 
-def settings_for(coach):
-    return CoachAvailability.objects.filter(coach=coach).first() or CoachAvailability(coach=coach)
+def schedule_for(coach):
+    """The coach's weekly hours and holidays off, or an unsaved empty schedule if they haven't set any."""
+    return CoachSchedule.objects.filter(coach=coach).first() or CoachSchedule(coach=coach)
 
 
 def calendar(coach, start, days):
-    """[{date, ranges, holiday, override, events}] for each date from start, for this many days.
+    """[{date, ranges, holiday, changed, events}] for each date from start, for this many days. changed says the
+    coach set this date's hours themselves; override is the same, for phone apps from before it was renamed.
     Ranges are what's left after events; an event's time isn't available."""
     end = start + timedelta(days=days - 1)
-    settings = settings_for(coach)
-    holidays = days_off(settings.days_off, start, end)
-    overrides = {o.date: o.ranges for o in DateOverride.objects.filter(coach=coach, date__range=(start, end))}
+    schedule = schedule_for(coach)
+    holidays = days_off(schedule.days_off, start, end)
+    changes = {c.date: c.ranges for c in DateChange.objects.filter(coach=coach, date__range=(start, end))}
     events = defaultdict(list)
     for event in CoachEvent.objects.filter(coach=coach, date__range=(start, end)).select_related('location'):
         events[event.date].append(event)
@@ -122,17 +124,18 @@ def calendar(coach, start, days):
     for offset in range(days):
         day = start + timedelta(days=offset)
         holiday = holidays.get(day)
-        if day in overrides:
-            ranges = overrides[day]
+        if day in changes:
+            ranges = changes[day]
         elif holiday:
             ranges = []
         else:
-            ranges = settings.weekly.get(str(day.weekday()), [])
+            ranges = schedule.weekly.get(str(day.weekday()), [])
         result.append({
             'date': day.isoformat(),
             'ranges': subtract(ranges, [(e.start, e.end) for e in events[day]]),
             'holiday': holiday,
-            'override': day in overrides,
+            'changed': day in changes,
+            'override': day in changes,
             'events': [e.to_json() for e in events[day]],
         })
     return result

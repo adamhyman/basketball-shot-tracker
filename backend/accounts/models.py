@@ -234,6 +234,13 @@ class Link(SyncedModel):
         }
 
 
+def family_decides(youth, user):
+    """Whether this person may make choices that are up to a youth's family: inviting a parent, and changing the
+    youth's profile. Family always can. A coach can only until the youth has a parent or guardian."""
+    parents = Link.objects.filter(member=youth, role=Link.Role.PARENT, deleted=False)
+    return not parents.exists() or parents.filter(manager=user).exists()
+
+
 class CoachRequest(models.Model):
     """A parent asking a coach to coach their youth player. Accepting links the coach to the youth."""
 
@@ -272,6 +279,42 @@ class CoachRequest(models.Model):
         }
 
 
+class GuardianRequest(models.Model):
+    """A player under 19 asking someone to be their parent or guardian here, so that person can sign them up for
+    coaching and events. Accepting links them to the player as a parent."""
+
+    Status = CoachRequest.Status
+
+    player = models.ForeignKey(User, on_delete=models.CASCADE, related_name='guardian_requests')
+    parent = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
+    relationship = models.CharField(
+        max_length=20, choices=Link.Relationship.choices, default=Link.Relationship.PARENT
+    )
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    answered_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['player', 'parent'], condition=models.Q(status='pending'), name='unique_pending_guardian_request'
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.player} asks {self.parent} to be their {self.relationship} ({self.status})'
+
+    def to_json(self):
+        return {
+            'id': self.id,
+            'status': self.status,
+            'player': self.player.to_json(full=False),
+            'parent': self.parent.to_json(full=False),
+            'relationship': self.relationship,
+            'createdAt': round(self.created_at.timestamp() * 1000),
+        }
+
+
 class Notification(models.Model):
     """Something for a user to see on their Notifications page."""
 
@@ -288,12 +331,19 @@ class Notification(models.Model):
         FRIEND_ACCEPTED = 'friend_accepted', 'Friend request accepted'
         # To whoever answers for the person tagged: accept or decline the tag, or report the photo.
         MEDIA_TAG = 'media_tag', 'Tagged in a photo or video'
+        # To the person asked: a player wants them as their parent or guardian. They accept or deny it there.
+        GUARDIAN_REQUEST = 'guardian_request', 'Parent or guardian request'
+        # To the player: the parent or guardian answered.
+        GUARDIAN_REQUEST_ANSWERED = 'guardian_request_answered', 'Parent or guardian request answered'
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
     kind = models.CharField(max_length=30, choices=Kind.choices)
     coach_request = models.ForeignKey(CoachRequest, on_delete=models.CASCADE, null=True, blank=True, related_name='+')
     friendship = models.ForeignKey('gallery.Friendship', on_delete=models.CASCADE, null=True, blank=True, related_name='+')
     media_tag = models.ForeignKey('gallery.MediaTag', on_delete=models.CASCADE, null=True, blank=True, related_name='+')
+    guardian_request = models.ForeignKey(
+        GuardianRequest, on_delete=models.CASCADE, null=True, blank=True, related_name='+'
+    )
     read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -312,6 +362,7 @@ class Notification(models.Model):
             'coachRequest': self.coach_request.to_json() if self.coach_request else None,
             'friendship': self.friendship.to_json() if self.friendship else None,
             'mediaTag': self.media_tag.to_json() if self.media_tag else None,
+            'guardianRequest': self.guardian_request.to_json() if self.guardian_request else None,
         }
 
 

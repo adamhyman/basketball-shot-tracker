@@ -1,15 +1,15 @@
 from django.contrib import admin
 
-from .models import CoachAvailability, CoachEvent, CoachLocation, DateOverride, EventSignup
+from .models import CoachEvent, CoachLocation, CoachSchedule, DateChange, EventSignup
 
 
-@admin.register(CoachAvailability)
-class CoachAvailabilityAdmin(admin.ModelAdmin):
+@admin.register(CoachSchedule)
+class CoachScheduleAdmin(admin.ModelAdmin):
     list_display = ['coach', 'timezone', 'updated_at']
 
 
-@admin.register(DateOverride)
-class DateOverrideAdmin(admin.ModelAdmin):
+@admin.register(DateChange)
+class DateChangeAdmin(admin.ModelAdmin):
     list_display = ['coach', 'date', 'ranges']
     list_filter = ['date']
 

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Linking, Platform, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Linking, Platform, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
 import {
@@ -18,9 +18,10 @@ import {
   type ApiUser,
   type Relationship,
   type SyncData,
+  type YouthPerson,
 } from './api';
 import { ProfilePhoto } from './ProfilePhoto';
-import { Button, Card, Checkbox, Choice, confirm, copy, Field, Message } from './ui';
+import { Button, Card, Checkbox, Choice, confirm, copy, Field, Message, NameLink } from './ui';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
@@ -28,12 +29,15 @@ const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Somethin
 // and emails an invite when the parent email is new.
 export function YouthForm({
   youth,
+  link,
   isCoach = false,
   isParent = false,
   onSaved,
   onCancel,
 }: {
   youth?: ApiUser;
+  // When editing, how this user is linked to the youth. Family can change how they're related.
+  link?: ApiLink;
   // The adder's account roles. A coach says whether they're the player's coach, family, or both; a parent who
   // isn't a coach is family.
   isCoach?: boolean;
@@ -53,8 +57,8 @@ export function YouthForm({
   // A coach starts as just their coach (or family, if they're a parent too); anyone else is family.
   const [asCoach, setAsCoach] = useState(isCoach && !isParent);
   const [asFamily, setAsFamily] = useState(!isCoach || isParent);
-  const [relationship, setRelationship] = useState<Relationship>('parent');
-  const asParent = !youth && asFamily;
+  const [relationship, setRelationship] = useState<Relationship>(link?.relationship ?? 'parent');
+  const asParent = youth ? link?.role === 'parent' : asFamily;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -84,8 +88,12 @@ export function YouthForm({
       let res;
       if (youth) {
         id = youth.id;
-        res = await api.save({ users: [{ id, type: 'youth', ...fields, updatedAt: Date.now() }] });
-        const rejected = res.rejected.find((r) => r.id === id);
+        const relationshipChanged = link && asParent && relationship !== (link.relationship ?? 'parent');
+        res = await api.save({
+          users: [{ id, type: 'youth', ...fields, updatedAt: Date.now() }],
+          ...(relationshipChanged && { links: [{ id: link.id, relationship, updatedAt: Date.now() }] }),
+        });
+        const rejected = res.rejected.find((r) => (r.type === 'users' && r.id === id) || (r.type === 'links' && r.id === link?.id));
         if (rejected) {
           setError(rejected.reason);
           return;
@@ -150,8 +158,19 @@ export function YouthForm({
         hint={`Gives them a player page at /player/${username || 'sam_lee'}. ${USERNAME_RULES}`}
       />
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
-        <Field label="Player's email (optional)" value={email} onChangeText={setEmail} autoCapitalize="none" inputMode="email" />
-        <Field label="Player's phone (optional)" value={phone} onChangeText={setPhone} inputMode="tel" />
+        <Field
+          label="Player's email (optional)"
+          value={email}
+          onChangeText={setEmail}
+          autoCapitalize="none"
+          inputMode="email"
+        />
+        <Field
+          label="Player's phone (optional)"
+          value={phone}
+          onChangeText={setPhone}
+          inputMode="tel"
+        />
       </View>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
         <Field
@@ -178,6 +197,32 @@ export function YouthForm({
   );
 }
 
+// How someone is linked to a youth, like "Grandparent", "Parent and coach", or "Coach".
+function linkText(person: YouthPerson) {
+  if (person.role === 'coach') return 'Coach';
+  const label = RELATIONSHIPS.find((r) => r.key === person.relationship)?.label ?? 'Parent';
+  return person.alsoCoach ? `${label} and coach` : label;
+}
+
+// Everyone who follows this youth as family or as their coach, you included, and how to reach them.
+function YouthPeople({ people, error }: { people: YouthPerson[] | null; error: string | null }) {
+  const { t } = useTheme();
+  if (error) return <Message text={error} />;
+  if (!people) return <ActivityIndicator style={{ alignSelf: 'flex-start', marginBottom: 10 }} />;
+  return (
+    <View style={{ gap: 10, marginBottom: 10 }}>
+      {people.map((p) => (
+        <Text key={p.user.id} selectable style={{ color: t.mutedStrong, lineHeight: 20 }}>
+          <NameLink person={p.user} /> · {linkText(p)}
+          {p.you && ' (you)'}
+          {'\n'}
+          {[p.email, p.phone].filter(Boolean).join(' · ') || 'No email or phone.'}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
 export function ManageYouth({
   youth,
   link,
@@ -194,6 +239,21 @@ export function ManageYouth({
   const [loginUrl, setLoginUrl] = useState<string | null>(null);
   const [note, setNote] = useState<{ text: string; kind: 'error' | 'success' } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [people, setPeople] = useState<YouthPerson[] | null>(null);
+  const [peopleError, setPeopleError] = useState<string | null>(null);
+
+  // Loaded again when your own link changes, like editing how you're related.
+  useEffect(() => {
+    setPeopleError(null);
+    api.youthPeople(youth.id).then(
+      (res) => setPeople(res.people),
+      (e) => setPeopleError(errorText(e)),
+    );
+  }, [youth.id, link.updatedAt]);
+
+  // Family can always invite a parent and change the youth's profile. A coach only can until the youth has a
+  // parent or guardian.
+  const familyDecides = link.role === 'parent' || (people !== null && !people.some((p) => p.role === 'parent'));
 
   const run = async (key: string, action: () => Promise<void>) => {
     setNote(null);
@@ -243,10 +303,11 @@ export function ManageYouth({
       {note && <Message text={note.text} kind={note.kind} />}
 
       <Text style={[sectionTitle, { marginTop: 0 }]}>Profile</Text>
-      <ProfilePhoto user={youth} managed />
+      <ProfilePhoto user={youth} managed canChange={familyDecides} />
       {editing ? (
         <YouthForm
           youth={youth}
+          link={link}
           onCancel={() => setEditing(false)}
           onSaved={(data, _id, saveNote) => {
             setEditing(false);
@@ -275,36 +336,49 @@ export function ManageYouth({
           </Text>
           {youth.claimed ? (
             <Text style={body}>{kid} has set up their own account, so only they can change their profile.</Text>
-          ) : (
+          ) : familyDecides ? (
             <Button label="Edit" kind="secondary" onPress={() => setEditing(true)} />
+          ) : (
+            people && <Text style={body}>{kid} has a parent or guardian, so only their family can change their profile.</Text>
           )}
         </>
       )}
 
-      <Text style={sectionTitle}>Invite a parent / guardian</Text>
-      {!youth.parentEmail && !youth.parentPhone ? (
-        <Text style={body}>Add a parent's email or phone to invite them to follow {kid}.</Text>
-      ) : (
+      <Text style={sectionTitle}>Parents and coaches</Text>
+      <YouthPeople people={people} error={peopleError} />
+
+      {/* A youth who runs their own account can't have a parent contact added here, so there'd be nothing to do. */}
+      {familyDecides && !(youth.claimed && !youth.parentEmail && !youth.parentPhone) && (
         <>
-          <Text style={body}>Once they accept, they can see {kid}'s stats and manage their account.</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-            {youth.parentEmail && <Button label="Email the invite again" kind="secondary" onPress={emailInvite} busy={busy === 'email'} />}
-            {youth.parentPhone && <Button label="Text an invite" kind="secondary" onPress={textInvite} busy={busy === 'phone'} />}
-          </View>
-          {text && (
+          <Text style={sectionTitle}>Invite a parent / guardian</Text>
+          {!youth.parentEmail && !youth.parentPhone ? (
             <>
-              <Text style={body}>Send this to {text.phone} from your phone:</Text>
-              <Text selectable style={quote}>
-                {text.message}
-              </Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                <Button label="Copy message" onPress={() => copy(text.message).then(copied)} />
-                <Button
-                  label="Open in Messages"
-                  kind="secondary"
-                  onPress={() => Linking.openURL(`sms:${text.phone}?&body=${encodeURIComponent(text.message)}`)}
-                />
+              <Text style={body}>Add a parent's email or phone to invite them to follow {kid}.</Text>
+              {!editing && <Button label="Add a parent's email or phone" kind="secondary" onPress={() => setEditing(true)} />}
+            </>
+          ) : (
+            <>
+              <Text style={body}>Once they accept, they can see {kid}'s stats and manage their account.</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                {youth.parentEmail && <Button label="Email the invite again" kind="secondary" onPress={emailInvite} busy={busy === 'email'} />}
+                {youth.parentPhone && <Button label="Text an invite" kind="secondary" onPress={textInvite} busy={busy === 'phone'} />}
               </View>
+              {text && (
+                <>
+                  <Text style={body}>Send this to {text.phone} from your phone:</Text>
+                  <Text selectable style={quote}>
+                    {text.message}
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <Button label="Copy message" onPress={() => copy(text.message).then(copied)} />
+                    <Button
+                      label="Open in Messages"
+                      kind="secondary"
+                      onPress={() => Linking.openURL(`sms:${text.phone}?&body=${encodeURIComponent(text.message)}`)}
+                    />
+                  </View>
+                </>
+              )}
             </>
           )}
         </>

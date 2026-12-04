@@ -1,12 +1,13 @@
-// Your notifications: things to answer, like a parent asking you to coach their child, a friend request, or a tag
-// in a photo, and news about what you asked. A youth's parent gets and answers the youth's.
+// Your notifications: things to answer, like a parent asking you to coach their child, a player asking you to be
+// their parent or guardian, a friend request, or a tag in a photo, and news about what you asked. A youth's parent gets and answers the youth's.
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Text, View } from 'react-native';
+import { ActivityIndicator, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
-import { api, ApiError, fullName, pagePath, pageRoleOf, type ApiUser, type AppNotification } from './api';
+import { api, ApiError, fullName, RELATIONSHIPS, type ApiUser, type AppNotification } from './api';
+import { APP_NAME } from './LegalScreen';
 import { MediaView } from './PhotosScreen';
-import { Button, Card, confirm, Message } from './ui';
+import { Button, Card, confirm, Message, NameLink } from './ui';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong.');
 
@@ -75,22 +76,6 @@ export function NotificationsScreen({ user, onUnreadChanged }: { user: ApiUser; 
 
 const Bold = ({ children }: { children: React.ReactNode }) => <Text style={{ fontWeight: '700' }}>{children}</Text>;
 
-// Their name, as a link to their player or coach page in a new tab when they have one.
-function NameLink({ person }: { person: ApiUser }) {
-  const { t } = useTheme();
-  const role = pageRoleOf(person);
-  if (!role) return <Bold>{fullName(person)}</Bold>;
-  return (
-    <Text
-      accessibilityRole="link"
-      style={{ fontWeight: '700', color: t.accent }}
-      onPress={() => Linking.openURL(pagePath(role, person.username!))}
-    >
-      {fullName(person)}
-    </Text>
-  );
-}
-
 // You, or your child, by name.
 const whom = (person: ApiUser, user: ApiUser, you = 'you') =>
   person.id === user.id ? you : `your child ${person.firstName || fullName(person)}`;
@@ -134,6 +119,30 @@ function Item({
       <Text style={body}>
         <Bold>{fullName(r.coach)}</Bold> {r.status === 'accepted' ? 'accepted' : 'turned down'} your request to coach{' '}
         <Bold>{fullName(r.youth)}</Bold>.
+      </Text>
+    );
+  }
+
+  const g = n.guardianRequest;
+  if (g && n.kind === 'guardian_request') {
+    const their = RELATIONSHIPS.find((r) => r.key === g.relationship)?.their ?? 'parent';
+    return (
+      <>
+        <Text style={body}>
+          <NameLink person={g.player} /> asked you to be their {their} on {APP_NAME}, so you can sign them up for
+          coaching and events.
+        </Text>
+        {g.status === 'pending'
+          ? buttons('Accept', 'Deny', () => api.answerGuardianRequest(g.id, 'accept'), () => api.answerGuardianRequest(g.id, 'deny'))
+          : done(g.status === 'accepted', g.status === 'accepted' ? `Accepted. ${g.player.firstName} is on your Players page.` : g.status === 'canceled' ? 'They took it back.' : 'Denied.')}
+      </>
+    );
+  }
+  if (g) {
+    return (
+      <Text style={body}>
+        <Bold>{fullName(g.parent)}</Bold> {g.status === 'accepted' ? 'accepted' : 'turned down'} your request to be your
+        parent or guardian.
       </Text>
     );
   }

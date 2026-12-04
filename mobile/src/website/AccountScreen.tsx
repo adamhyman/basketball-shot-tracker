@@ -2,9 +2,28 @@ import { useEffect, useState } from 'react';
 import { Linking, Platform, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
-import { ageOn, api, ApiError, fullName, hasRole, pagePath, rolesLabel, showDate, USERNAME_RULES, validUsername, type ApiUser, type Friend, type Friendship, type Role } from './api';
+import {
+  ageOn,
+  api,
+  ApiError,
+  fullName,
+  GUARDIAN_REQUEST_AGE,
+  hasRole,
+  pagePath,
+  RELATIONSHIPS,
+  rolesLabel,
+  showDate,
+  USERNAME_RULES,
+  validUsername,
+  type ApiUser,
+  type Friend,
+  type Friendship,
+  type GuardianRequest,
+  type Relationship,
+  type Role,
+} from './api';
 import { ProfilePhoto } from './ProfilePhoto';
-import { Button, Card, confirm, Field, Message, RoleCheckboxes } from './ui';
+import { Button, Card, Choice, confirm, Field, Message, RoleCheckboxes } from './ui';
 
 // Matches the server: a youth this old, with a verified email or phone, may switch to an adult account.
 const ADULT_ACCOUNT_AGE = 14;
@@ -89,6 +108,10 @@ function Profile({ user, onSaved }: { user: ApiUser; onSaved: (user: ApiUser) =>
   };
 
   const save = async () => {
+    if (user.phone && !phone.trim()) {
+      setNote({ text: 'Keep a phone number on your account. You can change it, but not remove it.', kind: 'error' });
+      return;
+    }
     if (!email.trim() && !phone.trim()) {
       setNote({ text: 'Keep an email or phone number, so you can log in.', kind: 'error' });
       return;
@@ -337,6 +360,86 @@ function Friends({ user }: { user: ApiUser }) {
   );
 }
 
+// Players under 19 can add a parent or guardian, who can then sign them up for coaching and events.
+const canAddGuardian = (user: ApiUser) =>
+  user.type === 'adult' && hasRole(user, 'player') && !!user.birthDate && ageOn(user.birthDate) < GUARDIAN_REQUEST_AGE;
+
+function Guardians({ user }: { user: ApiUser }) {
+  const { t } = useTheme();
+  const [sent, setSent] = useState<GuardianRequest[] | null>(null);
+  const [username, setUsername] = useState('');
+  const [relationship, setRelationship] = useState<Relationship>('parent');
+  const [note, setNote] = useState<Note>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = () => api.guardianRequests().then((res) => setSent(res.requests), (e) => setNote({ text: errorText(e), kind: 'error' }));
+
+  useEffect(() => {
+    load();
+  }, [user.id]);
+
+  const run = async (key: string, action: () => Promise<string>) => {
+    setBusy(key);
+    setNote(null);
+    try {
+      setNote({ text: await action(), kind: 'success' });
+      await load();
+    } catch (e) {
+      setNote({ text: errorText(e), kind: 'error' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const invite = () =>
+    run('invite', async () => {
+      const res = await api.requestGuardian(username.trim(), relationship);
+      setUsername('');
+      return `Invitation sent to ${res.parent.firstName || fullName(res.parent)}. They'll see it on their Notifications page.`;
+    });
+
+  const takeBack = (r: GuardianRequest) =>
+    run(`cancel-${r.id}`, async () => {
+      await api.cancelGuardianRequest(r.id);
+      return 'Invitation taken back.';
+    });
+
+  const row = { flexDirection: 'row' as const, flexWrap: 'wrap' as const, alignItems: 'center' as const, gap: 8, paddingVertical: 8, borderTopWidth: 1, borderTopColor: t.grid };
+
+  return (
+    <Card title="Parents and guardians">
+      {note && <Message text={note.text} kind={note.kind} />}
+      <Text style={{ color: t.mutedStrong, marginBottom: 8, lineHeight: 20 }}>
+        Add a parent or guardian so they can sign you up for coaching, leagues, and events. Once they accept, they can
+        also see your stats and record for you.
+      </Text>
+      {sent?.map((r) => (
+        <View key={r.id} style={row}>
+          <Text style={{ flex: 1, minWidth: 160, color: t.text, fontSize: 16 }}>{fullName(r.parent)}</Text>
+          <Text style={{ color: t.muted }}>Waiting for them</Text>
+          <Button label="Take back" kind="secondary" onPress={() => takeBack(r)} busy={busy === `cancel-${r.id}`} />
+        </View>
+      ))}
+      <Text style={{ color: t.mutedStrong, fontWeight: '600', marginTop: 8, marginBottom: 6 }}>How are they related to you?</Text>
+      <Choice options={RELATIONSHIPS} value={relationship} onChange={setRelationship} />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', columnGap: 8 }}>
+        <Field
+          label="Their username"
+          value={username}
+          onChangeText={(text) => setUsername(text.replace(/\s/g, '').toLowerCase())}
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder="e.g. pat_lee"
+          onSubmitEditing={invite}
+        />
+        <View style={{ marginBottom: 12 }}>
+          <Button label="Send invitation" onPress={invite} busy={busy === 'invite'} disabled={!username.trim()} />
+        </View>
+      </View>
+    </Card>
+  );
+}
+
 function VerifyEmail({ user, onVerified }: { user: ApiUser; onVerified: (user: ApiUser) => void }) {
   const { t } = useTheme();
   const [sent, setSent] = useState(false);
@@ -401,7 +504,7 @@ export function AccountScreen({
 
   useEffect(() => {
     api.load().then(
-      (res) => setFollowers(res.changes.managers),
+      (res) => setFollowers(res.changes.followers),
       () => setFollowers([]),
     );
   }, []);
@@ -411,6 +514,7 @@ export function AccountScreen({
       {heading && <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>My account</Text>}
       <Profile user={user} onSaved={onUserChanged} />
       {user.email && !user.emailVerified && <VerifyEmail user={user} onVerified={onUserChanged} />}
+      {canAddGuardian(user) && <Guardians user={user} />}
       <Friends user={user} />
       {followers && followers.length > 0 && (
         <Card title="Following you">

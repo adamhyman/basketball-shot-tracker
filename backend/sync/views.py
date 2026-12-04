@@ -11,7 +11,7 @@ that failed partway can simply be sent again. Records that have synced are sent 
 
 Phones can make shots, free throws, rebounds, practice locations, and practice sessions. They can't make
 users or links: accounts are made online (signing up, or POST /api/auth/youth/), and the server makes
-links. Syncing can edit users and delete links.
+links. Syncing can edit users, change how a parent or guardian is related to a player, and delete links.
 
 A practice session names its location by locationId, or by locationClientId when the phone made the
 location and hasn't learned its id yet. Practice locations and sessions belong to a player (playerId, or the
@@ -37,7 +37,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from accounts.invites import email_invite
-from accounts.models import Link, User
+from accounts.models import Link, User, family_decides
 from accounts.profiles import apply_profile, parse_id
 from tracker.models import FreeThrow, PracticeLocation, PracticeSession, Rebound, ReboundKind, Result, Shot
 
@@ -201,6 +201,8 @@ class Users(Entity):
         obj = self.find(rec, ctx)
         if not self.can_change(obj, ctx):
             raise Reject('Not allowed.')
+        if obj.type == User.Type.YOUTH and obj.pk != ctx.user.pk and not family_decides(obj, ctx.user):
+            raise Reject(f"Only {obj.first_name or 'this player'}'s family can change their profile.")
         if obj.updated_at >= updated_at:
             return obj.pk
         if rec.get('type', obj.type) != obj.type:
@@ -238,7 +240,14 @@ class Links(Entity):
         return obj.manager_id == ctx.user.pk
 
     def fields(self, rec, ctx, obj):
-        raise Reject('Links can only be deleted by syncing.')
+        # Only family can change how they're related to the player; nothing else about a link changes by syncing.
+        if set(rec) - {'id', 'updatedAt', 'deleted', 'relationship'} or 'relationship' not in rec:
+            raise Reject('Links can only be deleted, or have their relationship changed, by syncing.')
+        if obj.role != Link.Role.PARENT:
+            raise Reject('Only a parent or guardian has a relationship to change.')
+        if rec['relationship'] not in Link.Relationship.values:
+            raise Reject('Choose how you\'re related to them from the list.')
+        return {'relationship': rec['relationship']}
 
     def after_save(self, obj, ctx):
         if obj.deleted:
@@ -475,8 +484,9 @@ def sync(request):
             if new_players:
                 records = records | entity.for_players(new_players)
             result[key] = [entity.to_json(obj) for obj in records.distinct().order_by('pk')]
-        # People who manage this user (coaches, parents): names only.
-        managers = User.objects.filter(member_links__member=request.user, member_links__deleted=False)
-        result['managers'] = [u.to_json(full=False) for u in managers.distinct()]
+        # The coaches and parents following this user: names only. Also sent as managers, for phone apps from
+        # before it was renamed.
+        followers = User.objects.filter(member_links__member=request.user, member_links__deleted=False)
+        result['followers'] = result['managers'] = [u.to_json(full=False) for u in followers.distinct()]
 
     return Response({'cursor': new_cursor, 'changes': result, 'rejected': rejected})

@@ -97,7 +97,7 @@ class BaseResendBackend(BaseEmailBackend):
                 'Authorization': f'Bearer {self.api_key}',
                 'Content-Type': 'application/json',
                 # Resend's firewall refuses Python's default User-Agent.
-                'User-Agent': 'shot-tracker',
+                'User-Agent': 'everygamehq',
             },
         )
         try:

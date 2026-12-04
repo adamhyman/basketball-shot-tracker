@@ -5,26 +5,61 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { DARK_THEME, LIGHT_THEME, ThemeContext } from '../theme';
-import { api, restoreSession, saveToken, TEST_ACCOUNTS, TEST_LOGIN, whenSignedOut, type ApiUser, type PageRole } from './api';
+import { api, restoreSession, saveToken, TEST_ACCOUNTS, TEST_LOGIN, whenSignedOut, type ApiUser, type PageRole, type Role } from './api';
 import { AccountScreen } from './AccountScreen';
 import { AuthScreen } from './AuthScreen';
-import { Dashboard } from './Dashboard';
+import { PlayersScreen } from './PlayersScreen';
 import { EventScreen } from './EventScreen';
+import { HomeScreen, type Section } from './HomeScreen';
 import { InviteScreen } from './InviteScreen';
 import { NotificationsScreen } from './NotificationsScreen';
 import { PersonScreen } from './PersonScreen';
 import { PhotosScreen } from './PhotosScreen';
-import { hasSchedule, ScheduleScreen } from './MyCalendar';
+import { hasSchedule, ScheduleScreen } from './ScheduleScreen';
 import { PracticeScreen } from './PracticeScreen';
 import { APP_NAME, BRAND_NAME, LEGAL_PATHS, LegalScreen, legalPageFromUrl, type LegalPage } from './LegalScreen';
 import { Button } from './ui';
 
-type Section = 'players' | 'practice' | 'photos' | 'account' | 'availability' | 'notifications';
+// Each part of the site in the header has its own address, so it can be bookmarked and reloaded.
+const SECTION_PATHS: Record<Section, string> = {
+  home: '/',
+  players: '/players',
+  practice: '/practice',
+  photos: '/photos',
+  schedule: '/schedule',
+  notifications: '/notifications',
+  account: '/account',
+};
+
+const SECTION_TITLES: Record<Section, string | null> = {
+  home: null,
+  players: 'Players',
+  practice: 'Practice',
+  photos: 'Photos',
+  schedule: 'Schedule',
+  notifications: 'Notifications',
+  account: 'My account',
+};
+
+// The part of the site this address is for. Any other address shows Home.
+function sectionFromUrl(): Section {
+  if (typeof window === 'undefined') return 'home';
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  return (Object.keys(SECTION_PATHS) as Section[]).find((key) => SECTION_PATHS[key] === path) ?? 'home';
+}
 
 function inviteTokenFromUrl() {
   if (typeof window === 'undefined') return null;
   if (window.location.pathname.replace(/\/+$/, '') !== '/invite') return null;
   return new URLSearchParams(window.location.search).get('token');
+}
+
+// The sign-up page, /signup, optionally with ?as=parent (or player, coach) to pick the account type.
+function signUpRoleFromUrl(): Role | null | undefined {
+  if (typeof window === 'undefined') return undefined;
+  if (window.location.pathname.replace(/\/+$/, '') !== '/signup') return undefined;
+  const role = new URLSearchParams(window.location.search).get('as');
+  return role === 'player' || role === 'parent' || role === 'coach' ? role : null;
 }
 
 // An event's sign-up link: /events/123, or /event/<link name> if the coach gave it one.
@@ -43,13 +78,13 @@ function personFromUrl(): { role: PageRole; username: string } | null {
   return m ? { role: m[1] as PageRole, username: decodeURIComponent(m[2]) } : null;
 }
 
-export default function Portal() {
+export default function Website() {
   const theme = useColorScheme() === 'dark' ? DARK_THEME : LIGHT_THEME;
   const { t } = theme;
   const [user, setUser] = useState<ApiUser | null>(null);
   const [ready, setReady] = useState(false);
   const [inviteToken, setInviteToken] = useState(inviteTokenFromUrl);
-  const [view, setView] = useState<Section>('players');
+  const [view, setView] = useState(sectionFromUrl);
   const [legalPage, setLegalPage] = useState<LegalPage | null>(legalPageFromUrl);
   const [eventKey, setEventKey] = useState(eventKeyFromUrl);
   const [person, setPerson] = useState(personFromUrl);
@@ -63,6 +98,7 @@ export default function Portal() {
       setLegalPage(legalPageFromUrl());
       setEventKey(eventKeyFromUrl());
       setPerson(personFromUrl());
+      setView(sectionFromUrl());
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -73,13 +109,19 @@ export default function Portal() {
     setLegalPage(legalPageFromUrl());
     setEventKey(eventKeyFromUrl());
     setPerson(personFromUrl());
+    setView(sectionFromUrl());
     window.scrollTo?.(0, 0);
   };
 
-  const show = (next: Section) => {
-    if (ownPage) goTo('/');
-    setView(next);
-  };
+  const show = (next: Section) => goTo(SECTION_PATHS[next]);
+
+  // Schedule is only for coaches and people with their own calendar; anyone else goes Home.
+  useEffect(() => {
+    if (user && view === 'schedule' && !ownPage && !hasSchedule(user)) {
+      window.history.replaceState(null, '', '/');
+      setView('home');
+    }
+  }, [user, view, ownPage]);
 
   useEffect(() => {
     whenSignedOut(() => setUser(null));
@@ -98,14 +140,16 @@ export default function Portal() {
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    document.title = legalPage === 'privacy' ? `Privacy Policy · ${APP_NAME}` : legalPage === 'terms' ? `Terms of Service · ${APP_NAME}` : APP_NAME;
-  }, [legalPage]);
+    const title =
+      legalPage === 'privacy' ? 'Privacy Policy' : legalPage === 'terms' ? 'Terms of Service' : ownPage ? null : SECTION_TITLES[view];
+    document.title = title ? `${title} · ${APP_NAME}` : APP_NAME;
+  }, [legalPage, ownPage, view]);
 
   const logOut = async () => {
     await api.logout().catch(() => {});
     await saveToken(null);
     setUser(null);
-    setView('players');
+    goTo('/');
   };
 
   // While developing: logs in as one of the test accounts, which use a fixed code.
@@ -143,13 +187,26 @@ export default function Portal() {
     );
   else if (eventKey !== null) page = <EventScreen key={eventKey} eventKey={eventKey} user={user} onSignedIn={setUser} />;
   else if (inviteToken) page = <InviteScreen token={inviteToken} user={user} onSignedIn={setUser} onDone={inviteDone} />;
-  else if (!user) page = <AuthScreen onSignedIn={setUser} />;
+  else if (!user) {
+    const signUpRole = signUpRoleFromUrl();
+    page = (
+      <AuthScreen
+        onSignedIn={(u) => {
+          if (signUpRole !== undefined) window.history.replaceState(null, '', '/');
+          setUser(u);
+        }}
+        startWith={signUpRole === undefined ? 'login' : 'register'}
+        role={signUpRole ?? null}
+      />
+    );
+  }
   else if (view === 'account') page = <AccountScreen user={user} onUserChanged={setUser} />;
   else if (view === 'notifications') page = <NotificationsScreen user={user} onUnreadChanged={onUnreadChanged} />;
   else if (view === 'photos') page = <PhotosScreen user={user} />;
   else if (view === 'practice') page = <PracticeScreen key={user.id} user={user} />;
-  else if (view === 'availability' && hasSchedule(user)) page = <ScheduleScreen user={user} />;
-  else page = <Dashboard key={user.id} user={user} />;
+  else if (view === 'schedule' && hasSchedule(user)) page = <ScheduleScreen user={user} />;
+  else if (view === 'players') page = <PlayersScreen key={user.id} user={user} />;
+  else page = <HomeScreen user={user} unread={unread} open={show} />;
 
   const navLink = (key: typeof view, label: string) => (
     <Pressable
@@ -215,17 +272,18 @@ export default function Portal() {
                 borderBottomColor: t.grid,
               }}
             >
-              <Pressable onPress={() => show('players')} accessibilityRole="link">
+              <Pressable onPress={() => show('home')} accessibilityRole="link">
                 <Text style={{ fontSize: 20, fontWeight: '800', color: t.heading }}>
                   <Text style={{ color: '#e8590c' }}>●</Text> {APP_NAME}
                 </Text>
               </Pressable>
               {user && !inviteToken && (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16, rowGap: 8 }}>
+                  {navLink('home', 'Home')}
                   {navLink('players', 'Players')}
                   {navLink('practice', 'Practice')}
                   {navLink('photos', 'Photos')}
-                  {hasSchedule(user) && navLink('availability', 'Schedule')}
+                  {hasSchedule(user) && navLink('schedule', 'Schedule')}
                   {navLink('notifications', unread ? `Notifications (${unread})` : 'Notifications')}
                   {navLink('account', 'My account')}
                   <Button label="Log out" kind="secondary" onPress={logOut} />

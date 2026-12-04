@@ -2,13 +2,13 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, ScrollView, View } from 'react-native';
 
-import { api, ApiError, fullName, restoreSession, saveToken, whenSignedOut, type ApiUser } from '../portal/api';
-import { AccountScreen } from '../portal/AccountScreen';
-import { AuthScreen } from '../portal/AuthScreen';
-import { Dashboard } from '../portal/Dashboard';
-import { LegalScreen, type LegalPage } from '../portal/LegalScreen';
-import { hasSchedule, ScheduleScreen } from '../portal/MyCalendar';
-import { Button, Choice, Message } from '../portal/ui';
+import { api, ApiError, fullName, restoreSession, saveToken, whenSignedOut, type ApiUser } from '../website/api';
+import { AccountScreen } from '../website/AccountScreen';
+import { AuthScreen } from '../website/AuthScreen';
+import { PlayersScreen } from '../website/PlayersScreen';
+import { LegalScreen, type LegalPage } from '../website/LegalScreen';
+import { hasSchedule, ScheduleScreen } from '../website/ScheduleScreen';
+import { Button, Choice, Message } from '../website/ui';
 
 type Section = 'account' | 'players' | 'schedule';
 
@@ -84,7 +84,7 @@ export function AccountTabScreen({
               </View>
             </>
           )}
-          {shown === 'players' && <Dashboard key={user.id} user={user} />}
+          {shown === 'players' && <PlayersScreen key={user.id} user={user} />}
           {shown === 'schedule' && <ScheduleScreen user={user} />}
         </>
       ) : (

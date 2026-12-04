@@ -67,7 +67,7 @@ export function InviteScreen({
         startWith={info.hasAccount ? 'login' : 'register'}
         email={info.email ?? ''}
         phone={info.phone ?? ''}
-        roles={['parent']}
+        role="parent"
         intro={`${invitedBy} invited you to follow ${kid} on EveryGameHQ. ${
           info.hasAccount ? 'Log in' : 'Create an account'
         } to accept.`}

@@ -12,18 +12,18 @@ from rest_framework.response import Response
 
 from accounts.models import Link, User, normalize_link_name
 
-from .availability import (
+from .coach_schedule import (
     check_times,
     calendar,
     is_int,
     normalize_days_off,
     normalize_ranges,
     normalize_weekly,
-    settings_for,
+    schedule_for,
     without_location,
 )
 from .holidays import HOLIDAYS, PART_OF, holiday_dates
-from .models import CoachEvent, CoachLocation, DateOverride, EventSignup
+from .models import CoachEvent, CoachLocation, DateChange, EventSignup
 
 MAX_CALENDAR_DAYS = 93
 MAX_SCHEDULE_DAYS = 400
@@ -36,7 +36,7 @@ def error(message, code=status.HTTP_400_BAD_REQUEST):
 def coaches_only(view):
     def wrapped(request, *args, **kwargs):
         if not request.user.is_coach:
-            return error('Only coaches have availability.', status.HTTP_403_FORBIDDEN)
+            return error('Only coaches have a coaching schedule.', status.HTTP_403_FORBIDDEN)
         return view(request, *args, **kwargs)
 
     return wrapped
@@ -50,26 +50,26 @@ def parse_date(value):
 
 
 def location_ids(coach):
-    """The coach's locations that availability and events can use."""
+    """The coach's locations that their hours and events can use."""
     return frozenset(CoachLocation.objects.filter(coach=coach, archived=False).values_list('id', flat=True))
 
 
-def settings_json(settings):
-    return {'timezone': settings.timezone, 'weekly': settings.weekly, 'daysOff': settings.days_off}
+def schedule_json(schedule):
+    return {'timezone': schedule.timezone, 'weekly': schedule.weekly, 'daysOff': schedule.days_off}
 
 
 @api_view(['GET', 'PUT'])
 @coaches_only
-def availability(request):
+def coach_schedule(request):
     """GET the coach's weekly hours, holidays off, and time zone. PUT any of weekly, daysOff, timezone."""
-    settings = settings_for(request.user)
+    schedule = schedule_for(request.user)
     if request.method == 'PUT':
         data = request.data
         try:
             if 'weekly' in data:
-                settings.weekly = normalize_weekly(data['weekly'], location_ids(request.user))
+                schedule.weekly = normalize_weekly(data['weekly'], location_ids(request.user))
             if 'daysOff' in data:
-                settings.days_off = normalize_days_off(data['daysOff'])
+                schedule.days_off = normalize_days_off(data['daysOff'])
         except ValueError as e:
             return error(str(e))
         if 'timezone' in data:
@@ -77,14 +77,14 @@ def availability(request):
                 ZoneInfo(str(data['timezone']))
             except (ZoneInfoNotFoundError, ValueError):
                 return error('Unknown time zone.')
-            settings.timezone = data['timezone']
-        settings.save()
-    return Response(settings_json(settings))
+            schedule.timezone = data['timezone']
+        schedule.save()
+    return Response(schedule_json(schedule))
 
 
 @api_view(['GET'])
 @coaches_only
-def availability_calendar(request):
+def coach_schedule_calendar(request):
     """?start=YYYY-MM-DD&days=N: when the coach is available on each date."""
     start = parse_date(request.query_params.get('start'))
     try:
@@ -93,24 +93,24 @@ def availability_calendar(request):
         days = 0
     if start is None or not 1 <= days <= MAX_CALENDAR_DAYS:
         return error(f'Send start=YYYY-MM-DD and days from 1 to {MAX_CALENDAR_DAYS}.')
-    return Response({'timezone': settings_for(request.user).timezone, 'days': calendar(request.user, start, days)})
+    return Response({'timezone': schedule_for(request.user).timezone, 'days': calendar(request.user, start, days)})
 
 
 @api_view(['PUT', 'DELETE'])
 @coaches_only
-def availability_date(request, day):
+def coach_schedule_date(request, day):
     """PUT {ranges} sets the coach's hours on this date ([] for unavailable). DELETE goes back to the usual hours."""
     day = parse_date(day)
     if day is None:
         return error('Use a date like 2026-12-24.')
     if request.method == 'DELETE':
-        DateOverride.objects.filter(coach=request.user, date=day).delete()
+        DateChange.objects.filter(coach=request.user, date=day).delete()
     else:
         try:
             ranges = normalize_ranges(request.data.get('ranges'), location_ids(request.user))
         except ValueError as e:
             return error(str(e))
-        DateOverride.objects.update_or_create(coach=request.user, date=day, defaults={'ranges': ranges})
+        DateChange.objects.update_or_create(coach=request.user, date=day, defaults={'ranges': ranges})
     return Response(calendar(request.user, day, 1)[0])
 
 
@@ -171,8 +171,8 @@ def locations(request):
 @api_view(['PUT', 'DELETE'])
 @coaches_only
 def location(request, location_id):
-    """PUT {name, address} renames a location. DELETE removes it: events there keep it, but availability
-    there is taken off the schedule."""
+    """PUT {name, address} renames a location. DELETE removes it: events there keep it, but hours there
+    are taken off the coach's schedule."""
     found = CoachLocation.objects.filter(coach=request.user, pk=location_id, archived=False).first()
     if found is None:
         return error('No such location.', status.HTTP_404_NOT_FOUND)
@@ -187,14 +187,14 @@ def location(request, location_id):
     with transaction.atomic():
         found.archived = True
         found.save()
-        settings = settings_for(request.user)
-        if settings.pk:
-            weekly = {day: without_location(ranges, found.pk) for day, ranges in settings.weekly.items()}
-            settings.weekly = {day: ranges for day, ranges in weekly.items() if ranges}
-            settings.save()
-        for override in DateOverride.objects.filter(coach=request.user, date__gte=date.today()):
-            override.ranges = without_location(override.ranges, found.pk)
-            override.save()
+        schedule = schedule_for(request.user)
+        if schedule.pk:
+            weekly = {day: without_location(ranges, found.pk) for day, ranges in schedule.weekly.items()}
+            schedule.weekly = {day: ranges for day, ranges in weekly.items() if ranges}
+            schedule.save()
+        for change in DateChange.objects.filter(coach=request.user, date__gte=date.today()):
+            change.ranges = without_location(change.ranges, found.pk)
+            change.save()
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -310,11 +310,10 @@ def event(request, event_id):
 
 
 def family(user):
-    """The user and the youth players they're a parent of: who they can sign up for events. A youth's coaches
-    can't sign them up; that's for their parents."""
+    """The user and the players they're a parent or guardian of: who they can sign up for events. A player's
+    coaches can't sign them up; that's for their parents."""
     kids = User.objects.filter(
         manager_links__manager=user, manager_links__role=Link.Role.PARENT, manager_links__deleted=False,
-        type=User.Type.YOUTH,
     ).order_by('first_name', 'last_name')
     return [user, *kids]
 
@@ -324,7 +323,7 @@ def event_page_json(event, user):
     signups = {s.person_id: s.id for s in event.signups.all()}
     data = event.to_json(taken=len(signups)) | {
         'coachName': event.coach.full_name or 'Your coach',
-        'timezone': settings_for(event.coach).timezone,
+        'timezone': schedule_for(event.coach).timezone,
         'past': event.date < date.today(),
     }
     if user.is_authenticated:
@@ -408,7 +407,7 @@ def my_schedule(request):
     return Response([
         event.to_json() | {
             'coachName': event.coach.full_name or 'Your coach',
-            'timezone': settings_for(event.coach).timezone,
+            'timezone': schedule_for(event.coach).timezone,
             'people': [
                 {
                     'id': s.person_id,

@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Layout
 
-- `mobile/`: one Expo / React Native codebase that is two products. [mobile/index.ts](mobile/index.ts) registers `App` (the shot tracker) on phones and `src/portal/Portal` (the parents and coaches website) on the web.
+- `mobile/`: one Expo / React Native codebase that is two products. [mobile/index.ts](mobile/index.ts) registers `App` (the shot tracker) on phones and `src/website/Website` (the parents and coaches website) on the web.
 - `backend/`: Django + Django REST Framework API. [backend/README.md](backend/README.md) documents every endpoint; keep its API table up to date when adding or changing endpoints.
-- `render.yaml`: production on Render: the API (Postgres), and the website as a static Expo web export. Every website path is rewritten to `index.html`, so the website routes on `window.location.pathname` itself (see `Portal.tsx`).
+- `render.yaml`: production on Render: the API (Postgres), and the website as a static Expo web export. Every website path is rewritten to `index.html`, so the website routes on `window.location.pathname` itself (see `Website.tsx`).
 
 ## Commands
 
@@ -15,8 +15,8 @@ Backend (uses `uv`, Python 3.15):
 ```sh
 cd backend
 uv run manage.py migrate
-uv run manage.py seed_test_users         # dev-only accounts that log in with code 000000: "q", plus a linked
-                                         # coach, parent, grandparent, youth, and player (usernames match)
+uv run manage.py seed_test_users         # dev-only accounts that log in with code 000000: a linked coach, parent,
+                                         # grandparent, youth, and player (usernames match)
 uv run manage.py runserver 0.0.0.0:8000
 uv run manage.py test                    # all tests
 uv run manage.py test accounts.tests.UsernameTests.test_taken_whatever_the_case   # one test
@@ -35,7 +35,7 @@ npm run typecheck         # tsc --noEmit; there is no linter or JS test suite
 npx expo export --platform web --output-dir <dir>   # full web build, to check it compiles
 ```
 
-In development the website auto-logs in as "q" if there's no saved session, and a yellow bar at the top switches between the test accounts. It calls the API at `http://localhost:8000` (`EXPO_PUBLIC_API_URL` overrides it). Don't start Expo with `CI=1`: Metro then stops watching files, so edits never reach the website.
+In development the website auto-logs in as the test coach (coach@everygamehq.test) if there's no saved session, and a yellow bar at the top switches between the test accounts. It calls the API at `http://localhost:8000` (`EXPO_PUBLIC_API_URL` overrides it). Don't start Expo with `CI=1`: Metro then stops watching files, so edits never reach the website.
 
 Locally, with no `DATABASE_URL` the backend uses SQLite, and with no `RESEND_API_KEY` emails are printed in the runserver terminal (and saved to `SentEmail`).
 
@@ -47,7 +47,7 @@ Locally, with no `DATABASE_URL` the backend uses SQLite, and with no `RESEND_API
 - Login is by emailed or texted one-time code (`accounts/codes.py`), not passwords. Passwords exist only for the Django admin. `claimed` means the person runs the account themselves, not the coach or parent who added them.
 - `Link(manager, member, role)` is the core permission: a coach or parent (manager) can see and record for the member. Most access checks are "is there a non-deleted Link from request.user to this user", sometimes narrowed by `role` (e.g. only parents make login links or sign children up for events).
 - Profile fields are applied in one place, `accounts/profiles.py:apply_profile`, used both by `youth_create` and by syncing a `users` record. Fields newer than older app versions (like `username`) are only changed when the key is sent.
-- `accounts/people.py`: public `/player/<username>` and `/coach/<username>` pages, parents' requests for a coach to coach their child (`CoachRequest`), and `Notification`s. Accepting a request creates the coach `Link`.
+- `accounts/people.py`: public `/player/<username>` and `/coach/<username>` pages, parents' requests for a coach to coach their child (`CoachRequest`), players under 19 asking someone to be their parent or guardian (`GuardianRequest`), and `Notification`s. Accepting either request creates the `Link`.
 - Usernames and event link names (`CoachEvent.slug`) share the rules in `accounts.models.normalize_link_name`: 3–30 of `a-z0-9_-`, stored lowercase, unique.
 
 ### Sync (`backend/sync`)
@@ -56,7 +56,7 @@ Locally, with no `DATABASE_URL` the backend uses SQLite, and with no `RESEND_API
 
 Any code that saves a `SyncedModel` (like `Link`) outside sync must set `version=next_version()` and `updated_at`, or clients won't see the change. `User.save()` does this itself.
 
-The website always syncs from cursor 0 (`api.load()` / `api.save()` in `mobile/src/portal/api.ts`) and keeps nothing between visits. The phone app's own data (shots, practice) is stored locally in AsyncStorage (`App.tsx`) and doesn't sync yet; its My account tab reuses the website's screens and API client.
+The website always syncs from cursor 0 (`api.load()` / `api.save()` in `mobile/src/website/api.ts`) and keeps nothing between visits. The phone app's own data (shots, practice) is stored locally in AsyncStorage (`App.tsx`) and doesn't sync yet; its My account tab reuses the website's screens and API client.
 
 ### Friends, photos, and videos (`backend/gallery`)
 
@@ -64,11 +64,11 @@ Friend requests, uploads, tags, and abuse reports. A youth's parents answer for 
 
 ### Scheduling (`backend/scheduling`)
 
-Coaches' locations, weekly availability (minutes after midnight in the coach's time zone, keyed by weekday `"0"` = Monday), per-date overrides, holidays (`holidays.py`), and events with sign-ups. Event pages are public (`/events/<id>` or `/event/<slug>` on the website).
+Coaches' locations, schedules (`CoachSchedule`: weekly hours in minutes after midnight in the coach's time zone, keyed by weekday `"0"` = Monday, and holidays off), per-date changes (`DateChange`), holidays (`holidays.py`), and events with sign-ups. Event pages are public (`/events/<id>` or `/event/<slug>` on the website).
 
-### Website (`mobile/src/portal`)
+### Website (`mobile/src/website`)
 
-`Portal.tsx` picks the page from the URL (legal pages, `/events/<id>`, `/event/<slug>`, `/player/<u>`, `/coach/<u>`, `/invite?token=`) or from the nav section, and uses `history.pushState` for in-site links. `api.ts` holds every API call and type. Shared form pieces are in `ui.tsx` (`Card`, `Field`, `Button`, `Choice`, `Message`, `confirm`). The website reuses the phone app's screens and court drawing (`src/screens`, `src/court`) for stats, heat maps, and practice charts; server ids are numbers, so they're converted to the app's text ids first.
+`Website.tsx` picks the page from the URL: the header's sections (`/` Home, `/players`, `/practice`, `/photos`, `/schedule`, `/notifications`, `/account`; any other address shows Home), legal pages, `/events/<id>`, `/event/<slug>`, `/player/<u>`, `/coach/<u>`, and `/invite?token=`. In-site links use `history.pushState`. `api.ts` holds every API call and type. Shared form pieces are in `ui.tsx` (`Card`, `Field`, `Button`, `Choice`, `Message`, `confirm`). The website reuses the phone app's screens and court drawing (`src/screens`, `src/court`) for stats, heat maps, and practice charts; server ids are numbers, so they're converted to the app's text ids first.
 
 ## Conventions
 

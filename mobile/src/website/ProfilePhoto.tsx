@@ -23,7 +23,9 @@ async function pickPhoto(source: 'camera' | 'library') {
   return `data:image/jpeg;base64,${saved.base64}`;
 }
 
-export function ProfilePhoto({ user, managed = false }: { user: ApiUser; managed?: boolean }) {
+// canChange is false when someone can see a youth's photo but not change it, like a coach once the youth has a
+// parent or guardian.
+export function ProfilePhoto({ user, managed = false, canChange = true }: { user: ApiUser; managed?: boolean; canChange?: boolean }) {
   const { t } = useTheme();
   const [photo, setPhoto] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -84,12 +86,14 @@ export function ProfilePhoto({ user, managed = false }: { user: ApiUser; managed
             <Text style={{ fontSize: 32, fontWeight: '700', color: t.mutedStrong }}>{initials}</Text>
           )}
         </View>
-        <View style={{ gap: 8 }}>
-          {/* The camera only works in the app. */}
-          {Platform.OS !== 'web' && <Button label="Take photo" kind="secondary" onPress={() => change('camera')} disabled={busy} />}
-          <Button label={photo ? 'Choose a new photo' : 'Choose photo'} kind="secondary" onPress={() => change('library')} disabled={busy} />
-          {photo && <Button label="Remove photo" kind="secondary" onPress={remove} disabled={busy} />}
-        </View>
+        {canChange && (
+          <View style={{ gap: 8 }}>
+            {/* The camera only works in the app. */}
+            {Platform.OS !== 'web' && <Button label="Take photo" kind="secondary" onPress={() => change('camera')} disabled={busy} />}
+            <Button label={photo ? 'Choose a new photo' : 'Choose photo'} kind="secondary" onPress={() => change('library')} disabled={busy} />
+            {photo && <Button label="Remove photo" kind="secondary" onPress={remove} disabled={busy} />}
+          </View>
+        )}
       </View>
     </View>
   );

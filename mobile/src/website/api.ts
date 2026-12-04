@@ -11,6 +11,12 @@ const devHost = Platform.OS !== 'web' && __DEV__ ? Constants.expoConfig?.hostUri
 // Set EXPO_PUBLIC_API_URL when building for the web; while developing, Django runs on port 8000.
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? `http://${devHost ?? 'localhost'}:8000`).replace(/\/+$/, '');
 
+// The website's address, for links people send to others. The phone app has none of its own.
+export const WEB_URL = Platform.OS === 'web' ? window.location.origin : 'https://www.everygamehq.com';
+
+// Matches the server: anyone younger signs up through a parent or guardian.
+export const OWN_ACCOUNT_AGE = 15;
+
 const TOKEN_KEY = 'portal-token';
 
 export type UserType = 'adult' | 'youth';
@@ -63,6 +69,14 @@ export function yourLinkText(link: Pick<ApiLink, 'role' | 'relationship' | 'also
   return their === 'family' ? 'You are family' : `You are their ${their}`;
 }
 
+// One of a youth player's parents or coaches.
+export type YouthPerson = Pick<ApiLink, 'role' | 'relationship' | 'alsoCoach'> & {
+  user: ApiUser;
+  email: string | null;
+  phone: string | null;
+  you: boolean;
+};
+
 export type ApiLink = {
   id: number;
   managerId: number;
@@ -86,7 +100,8 @@ export type SyncData = {
   rebounds: (ApiRecord & { kind?: ReboundKind })[];
   practiceLocations: ApiPracticeLocation[];
   practiceSessions: ApiPracticeSession[];
-  managers: ApiUser[];
+  // The coaches and parents following you.
+  followers: ApiUser[];
 };
 
 // A player's practice place, like "Home driveway". Their coaches and parents can add them too.
@@ -156,6 +171,19 @@ export type CoachRequest = {
   createdAt: number;
 };
 
+// A player under GUARDIAN_REQUEST_AGE asking someone to be their parent or guardian here.
+export type GuardianRequest = {
+  id: number;
+  status: 'pending' | 'accepted' | 'denied' | 'canceled';
+  player: ApiUser;
+  parent: ApiUser;
+  relationship: Relationship;
+  createdAt: number;
+};
+
+// Matches the server: players younger than this can add a parent or guardian.
+export const GUARDIAN_REQUEST_AGE = 19;
+
 // A friend request, or once accepted, a friendship. A youth's parent answers for them, and approves the youth's
 // own requests before they're sent (fromApproved).
 export type Friendship = {
@@ -196,14 +224,24 @@ export const mediaUrl = (path: string) => API_URL + path;
 // friend_request: someone asks you (or your child) to be friends. friend_approval: your child wants to send a
 // friend request. friend_accepted: your (or your child's) request was accepted.
 // media_tag: someone tagged you (or your child) in a photo or video.
+// guardian_request: a player asks you to be their parent or guardian. guardian_request_answered: they answered you.
 export type AppNotification = {
   id: number;
-  kind: 'coach_request' | 'coach_request_answered' | 'friend_request' | 'friend_approval' | 'friend_accepted' | 'media_tag';
+  kind:
+    | 'coach_request'
+    | 'coach_request_answered'
+    | 'friend_request'
+    | 'friend_approval'
+    | 'friend_accepted'
+    | 'media_tag'
+    | 'guardian_request'
+    | 'guardian_request_answered';
   read: boolean;
   createdAt: number;
   coachRequest: CoachRequest | null;
   friendship: Friendship | null;
   mediaTag: MediaTag | null;
+  guardianRequest: GuardianRequest | null;
 };
 
 // A friend, as listed on My account.
@@ -258,20 +296,19 @@ export async function saveToken(value: string | null) {
   }
 }
 
-// While developing, the server's test account (see ensure_test_user), so nobody has to type it each time.
-export const TEST_LOGIN = __DEV__ ? { identifier: 'q', code: '000000' } : null;
+// While developing, the test coach from seed_test_users, logged in as when there's no saved session.
+export const TEST_LOGIN = __DEV__ ? { identifier: 'coach@everygamehq.test', code: '000000' } : null;
 
 // While developing, the accounts from seed_test_users, to switch between. They log in with TEST_LOGIN's code.
 export const TEST_ACCOUNTS = __DEV__
   ? [
-      { identifier: 'q', label: 'Test Coach' },
-      { identifier: 'coach@shottracker.test', label: 'Coach' },
-      { identifier: 'parent@shottracker.test', label: 'Parent' },
-      { identifier: 'grandparent@shottracker.test', label: 'Grandparent' },
-      { identifier: 'kid@shottracker.test', label: 'Youth' },
-      { identifier: 'player@shottracker.test', label: 'Player' },
-      { identifier: 'parent2@shottracker.test', label: 'Parent2' },
-      { identifier: 'youth2@shottracker.test', label: 'Youth2' },
+      { identifier: 'coach@everygamehq.test', label: 'Coach' },
+      { identifier: 'parent@everygamehq.test', label: 'Parent' },
+      { identifier: 'grandparent@everygamehq.test', label: 'Grandparent' },
+      { identifier: 'kid@everygamehq.test', label: 'Youth' },
+      { identifier: 'player@everygamehq.test', label: 'Player' },
+      { identifier: 'parent2@everygamehq.test', label: 'Parent2' },
+      { identifier: 'youth2@everygamehq.test', label: 'Youth2' },
     ]
   : [];
 
@@ -290,7 +327,7 @@ export async function restoreSession(): Promise<ApiUser | null> {
       await saveToken(session.token);
       return session.user;
     } catch {
-      // No test account on this server: run ensure_test_user.
+      // No test accounts on this server: run seed_test_users.
     }
   }
   return null;
@@ -388,14 +425,14 @@ export type MyEvent = CoachEvent & {
   people: { id: number; name: string; isYou: boolean; signupId: number }[];
 };
 
-export type Availability = {
+export type CoachSchedule = {
   timezone: string;
   // Monday is "0", Sunday is "6".
   weekly: Record<string, Ranges>;
   daysOff: string[];
 };
 
-export type CalendarDay = { date: string; ranges: Ranges; holiday: string | null; override: boolean; events: CoachEvent[] };
+export type CalendarDay = { date: string; ranges: Ranges; holiday: string | null; changed: boolean; events: CoachEvent[] };
 
 export type HolidayOption = {
   key: string;
@@ -410,8 +447,11 @@ export type NewAccount = {
   firstName: string;
   lastName: string;
   roles: Role[];
-  email: string;
   phone: string;
+  // Only from a parent invite sent by email, so the account keeps that address.
+  email?: string;
+  // YYYY-MM-DD.
+  birthDate: string;
 };
 
 const photoPath = (userId?: number) => `/api/auth/photo/${userId === undefined ? '' : `?userId=${userId}`}`;
@@ -419,7 +459,7 @@ const photoPath = (userId?: number) => `/api/auth/photo/${userId === undefined ?
 type SyncResponse ={ cursor: number; changes: SyncData; rejected: Rejected[] };
 
 export const api = {
-  // Signing up sends a login code to the email (or the phone); verifyCode with it finishes signing up.
+  // Signing up texts a login code to the phone; verifyCode with it finishes signing up.
   register: (account: NewAccount) => call<{ detail: string; identifier: string }>('/api/auth/register/', account),
   // Sends a login code to an email or phone number.
   requestCode: (identifier: string) => call<{ detail: string }>('/api/auth/code/', { identifier }),
@@ -448,12 +488,12 @@ export const api = {
     call<{ detail?: string; phone?: string; message?: string; url?: string }>('/api/auth/parent-invites/', { youthId, via }),
   inviteInfo: (inviteToken: string) => call<InviteInfo>('/api/auth/parent-invites/info/', { token: inviteToken }),
   acceptInvite: (inviteToken: string) => call<{ youth: ApiUser }>('/api/auth/parent-invites/accept/', { token: inviteToken }),
-  availability: () => call<Availability>('/api/availability/'),
-  saveAvailability: (changes: Partial<Availability>) => call<Availability>('/api/availability/', changes, 'PUT'),
-  availabilityCalendar: (start: string, days: number) =>
-    call<{ timezone: string; days: CalendarDay[] }>(`/api/availability/calendar/?start=${start}&days=${days}`),
-  setDateHours: (date: string, ranges: Ranges) => call<CalendarDay>(`/api/availability/dates/${date}/`, { ranges }, 'PUT'),
-  clearDateHours: (date: string) => call<CalendarDay>(`/api/availability/dates/${date}/`, undefined, 'DELETE'),
+  coachSchedule: () => call<CoachSchedule>('/api/coach-schedule/'),
+  saveCoachSchedule: (changes: Partial<CoachSchedule>) => call<CoachSchedule>('/api/coach-schedule/', changes, 'PUT'),
+  coachScheduleCalendar: (start: string, days: number) =>
+    call<{ timezone: string; days: CalendarDay[] }>(`/api/coach-schedule/calendar/?start=${start}&days=${days}`),
+  setDateHours: (date: string, ranges: Ranges) => call<CalendarDay>(`/api/coach-schedule/dates/${date}/`, { ranges }, 'PUT'),
+  clearDateHours: (date: string) => call<CalendarDay>(`/api/coach-schedule/dates/${date}/`, undefined, 'DELETE'),
   locations: () => call<CoachLocation[]>('/api/locations/'),
   addLocation: (name: string, address: string) => call<CoachLocation>('/api/locations/', { name, address }),
   editLocation: (id: number, name: string, address: string) =>
@@ -470,12 +510,19 @@ export const api = {
     call<EventPage>(`/api/events/${eventId}/signups/`, { personId, confirmAge }),
   cancelSignup: (eventId: number, signupId: number) => call<void>(`/api/events/${eventId}/signups/${signupId}/`, undefined, 'DELETE'),
   mySchedule: (start: string, end: string) => call<MyEvent[]>(`/api/schedule/?start=${start}&end=${end}`),
-  holidays: (year: number) => call<HolidayOption[]>(`/api/availability/holidays/?year=${year}`),
+  holidays: (year: number) => call<HolidayOption[]>(`/api/coach-schedule/holidays/?year=${year}`),
   profilePage: (role: PageRole, username: string) => call<ProfilePage>(`/api/people/${role}/${encodeURIComponent(username)}/`),
   // A parent asks a coach to coach their youth player; the coach answers on their Notifications page.
   requestCoach: (coachId: number, youthId: number) => call<CoachRequest>('/api/coach-requests/', { coachId, youthId }),
   answerCoachRequest: (id: number, answer: 'accept' | 'deny') => call<CoachRequest>(`/api/coach-requests/${id}/`, { answer }),
   cancelCoachRequest: (id: number) => call<CoachRequest>(`/api/coach-requests/${id}/`, undefined, 'DELETE'),
+  // A player under 19 asks someone, by username, to be their parent or guardian; they answer on Notifications.
+  guardianRequests: () => call<{ requests: GuardianRequest[] }>('/api/guardian-requests/'),
+  requestGuardian: (username: string, relationship: Relationship) =>
+    call<GuardianRequest>('/api/guardian-requests/', { username, relationship }),
+  answerGuardianRequest: (id: number, answer: 'accept' | 'deny') =>
+    call<GuardianRequest>(`/api/guardian-requests/${id}/`, { answer }),
+  cancelGuardianRequest: (id: number) => call<GuardianRequest>(`/api/guardian-requests/${id}/`, undefined, 'DELETE'),
   notifications: () => call<{ notifications: AppNotification[]; unread: number }>('/api/notifications/'),
   markNotificationsRead: () => call<void>('/api/notifications/read/', {}),
   friends: () => call<{ friends: Friend[]; sent: Friendship[] }>('/api/friends/'),
@@ -493,6 +540,7 @@ export const api = {
   answerTag: (tagId: number, answer: 'accept' | 'decline') => call<MediaTag>(`/api/media-tags/${tagId}/`, { answer }),
   removeTag: (tagId: number) => call<void>(`/api/media-tags/${tagId}/`, undefined, 'DELETE'),
   reportMedia: (mediaId: number, reason: string) => call<{ detail: string }>(`/api/media/${mediaId}/report/`, { reason }),
+  youthPeople: (youthId: number) => call<{ people: YouthPerson[] }>(`/api/auth/youth/${youthId}/people/`),
   loginLink: (userId: number) => call<{ url: string; expiresAt: number }>('/api/auth/login-links/', { userId }),
 };
 

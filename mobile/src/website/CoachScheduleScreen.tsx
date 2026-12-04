@@ -14,7 +14,7 @@ import {
   typeDate,
   USERNAME_RULES,
   validUsername,
-  type Availability,
+  type CoachSchedule,
   type CalendarDay,
   type CoachEvent,
   type CoachLocation,
@@ -425,18 +425,18 @@ function Locations({ locations, onChanged }: { locations: CoachLocation[]; onCha
 }
 
 function WeeklyHours({
-  availability,
+  schedule,
   locations,
   onSaved,
 }: {
-  availability: Availability;
+  schedule: CoachSchedule;
   locations: CoachLocation[];
-  onSaved: (a: Availability) => void;
+  onSaved: (a: CoachSchedule) => void;
 }) {
   const { t } = useTheme();
   const places = usePlaces(locations);
   const [cells, setCells] = useState(() =>
-    Object.fromEntries(WEEKDAYS.map((_, day) => [String(day), cellsFrom(availability.weekly[String(day)] ?? [])])),
+    Object.fromEntries(WEEKDAYS.map((_, day) => [String(day), cellsFrom(schedule.weekly[String(day)] ?? [])])),
   );
   const [brush, setBrush] = useState<Places>([]);
   const [dirty, setDirty] = useState(false);
@@ -448,7 +448,7 @@ function WeeklyHours({
     setNote(null);
     try {
       const weekly = Object.fromEntries(Object.entries(cells).map(([day, c]) => [day, rangesFrom(c)]));
-      onSaved(await api.saveAvailability({ weekly }));
+      onSaved(await api.saveCoachSchedule({ weekly }));
       setDirty(false);
       setNote({ text: 'Weekly hours saved.', kind: 'success' });
     } catch (e) {
@@ -522,7 +522,7 @@ function DayEditor({
       <Text style={{ fontSize: 17, fontWeight: '700', color: t.heading }}>{longDate(day.date)}</Text>
       <Text style={{ color: t.mutedStrong, marginTop: 4, marginBottom: 12, lineHeight: 20 }}>
         {day.holiday && `${day.holiday}. `}
-        {day.override ? 'You changed the hours for this date.' : 'Your usual hours for this date.'}{' '}
+        {day.changed ? 'You changed the hours for this date.' : 'Your usual hours for this date.'}{' '}
         {day.ranges.length ? `Available ${rangesLabel(day.ranges, places.name, locations.length > 0)}.` : 'Not available.'}
       </Text>
       {day.events.map((e) => (
@@ -542,7 +542,7 @@ function DayEditor({
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 16 }}>
         <Button label="Save this date" onPress={() => run('save', () => api.setDateHours(day.date, rangesFrom(cells)))} busy={busy === 'save'} />
         <Button label="Unavailable all day" kind="secondary" onPress={() => run('off', () => api.setDateHours(day.date, []))} busy={busy === 'off'} />
-        {day.override && (
+        {day.changed && (
           <Button label="Use usual hours" kind="secondary" onPress={() => run('reset', () => api.clearDateHours(day.date))} busy={busy === 'reset'} />
         )}
         <Button label="Close" kind="secondary" onPress={onClose} />
@@ -565,7 +565,7 @@ function SpecificDates({ version, locations }: { version: number; locations: Coa
   const load = useCallback(async () => {
     setError(null);
     try {
-      setDays((await api.availabilityCalendar(gridStart, 42)).days);
+      setDays((await api.coachScheduleCalendar(gridStart, 42)).days);
     } catch (e) {
       setError(errorText(e));
     }
@@ -645,7 +645,7 @@ function SpecificDates({ version, locations }: { version: number; locations: Coa
                     <Text style={{ fontWeight: day.date === today ? '800' : '600', color: available ? '#1f2326' : t.text }}>
                       {Number(day.date.slice(8))}
                     </Text>
-                    {day.override && <Text style={{ color: t.accent, fontSize: 10 }}>●</Text>}
+                    {day.changed && <Text style={{ color: t.accent, fontSize: 10 }}>●</Text>}
                   </View>
                   {!!summary && (
                     <Text numberOfLines={1} style={{ fontSize: 10, color: available ? '#2b8a3e' : t.muted, marginTop: 2 }}>
@@ -979,11 +979,11 @@ const HOLIDAY_GROUPS: { group: HolidayOption['group']; title: string; all?: stri
   { group: 'other', title: 'Other holidays' },
 ];
 
-function DaysOff({ availability, onSaved }: { availability: Availability; onSaved: (a: Availability) => void }) {
+function DaysOff({ schedule, onSaved }: { schedule: CoachSchedule; onSaved: (a: CoachSchedule) => void }) {
   const { t } = useTheme();
   const year = Number(todayIso().slice(0, 4));
   const [options, setOptions] = useState<HolidayOption[] | null>(null);
-  const [chosen, setChosen] = useState(() => new Set(availability.daysOff));
+  const [chosen, setChosen] = useState(() => new Set(schedule.daysOff));
   const [dirty, setDirty] = useState(false);
   const [note, setNote] = useState<Note>(null);
   const [busy, setBusy] = useState(false);
@@ -1029,7 +1029,7 @@ function DaysOff({ availability, onSaved }: { availability: Availability; onSave
   const save = async () => {
     setBusy(true);
     try {
-      onSaved(await api.saveAvailability({ daysOff: [...chosen] }));
+      onSaved(await api.saveCoachSchedule({ daysOff: [...chosen] }));
       setDirty(false);
       setNote({ text: 'Days off saved.', kind: 'success' });
     } catch (e) {
@@ -1144,9 +1144,9 @@ function DaysOff({ availability, onSaved }: { availability: Availability; onSave
 }
 
 // myCalendar: for a coach who's also a player or parent, their own calendar, as the first section.
-export function AvailabilityScreen({ myCalendar }: { myCalendar?: React.ReactNode }) {
+export function CoachScheduleScreen({ myCalendar }: { myCalendar?: React.ReactNode }) {
   const { t } = useTheme();
-  const [availability, setAvailability] = useState<Availability | null>(null);
+  const [schedule, setSchedule] = useState<CoachSchedule | null>(null);
   const [locations, setLocations] = useState<CoachLocation[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Bumped after changes that affect other sections, so they reload.
@@ -1159,8 +1159,8 @@ export function AvailabilityScreen({ myCalendar }: { myCalendar?: React.ReactNod
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [a, l] = await Promise.all([api.availability(), api.locations()]);
-      setAvailability(a);
+      const [a, l] = await Promise.all([api.coachSchedule(), api.locations()]);
+      setSchedule(a);
       setLocations(l);
     } catch (e) {
       setError(errorText(e));
@@ -1173,8 +1173,8 @@ export function AvailabilityScreen({ myCalendar }: { myCalendar?: React.ReactNod
 
   const changed = () => setVersion((v) => v + 1);
 
-  const saved = (next: Availability) => {
-    setAvailability(next);
+  const saved = (next: CoachSchedule) => {
+    setSchedule(next);
     changed();
   };
 
@@ -1185,7 +1185,7 @@ export function AvailabilityScreen({ myCalendar }: { myCalendar?: React.ReactNod
     changed();
   };
 
-  if (!availability || !locations) {
+  if (!schedule || !locations) {
     return (
       <View style={{ alignItems: 'center', padding: 48, gap: 12 }}>
         {error ? (
@@ -1204,12 +1204,12 @@ export function AvailabilityScreen({ myCalendar }: { myCalendar?: React.ReactNod
     <View style={{ maxWidth: 860, width: '100%', alignSelf: 'center', gap: 16 }}>
       <Text style={{ fontSize: 26, fontWeight: '800', color: t.heading }}>Schedule</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12, display: section === 'mine' ? 'none' : 'flex' }}>
-        <Text style={{ color: t.mutedStrong }}>Times are in {availability.timezone.replace(/_/g, ' ')}.</Text>
-        {deviceZone && deviceZone !== availability.timezone && (
+        <Text style={{ color: t.mutedStrong }}>Times are in {schedule.timezone.replace(/_/g, ' ')}.</Text>
+        {deviceZone && deviceZone !== schedule.timezone && (
           <Button
             label={`Use ${deviceZone.replace(/_/g, ' ')}`}
             kind="secondary"
-            onPress={() => api.saveAvailability({ timezone: deviceZone }).then(saved, (e) => setError(errorText(e)))}
+            onPress={() => api.saveCoachSchedule({ timezone: deviceZone }).then(saved, (e) => setError(errorText(e)))}
           />
         )}
       </View>
@@ -1219,8 +1219,8 @@ export function AvailabilityScreen({ myCalendar }: { myCalendar?: React.ReactNod
       {myCalendar && <View style={{ display: section === 'mine' ? 'flex' : 'none' }}>{myCalendar}</View>}
       <View style={{ gap: 16, display: section === 'calendar' ? 'flex' : 'none' }}>
         <SpecificDates version={version} locations={locations} />
-        <WeeklyHours key={weeklyKey} availability={availability} locations={locations} onSaved={saved} />
-        <DaysOff availability={availability} onSaved={saved} />
+        <WeeklyHours key={weeklyKey} schedule={schedule} locations={locations} onSaved={saved} />
+        <DaysOff schedule={schedule} onSaved={saved} />
       </View>
       <View style={{ display: section === 'events' ? 'flex' : 'none' }}>
         <Events locations={locations} version={version} onChanged={changed} />
